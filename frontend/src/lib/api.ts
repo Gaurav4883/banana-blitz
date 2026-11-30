@@ -215,6 +215,24 @@ export const authApi = {
   logout(): Promise<null> {
     return request<null>("/auth/logout", { method: "POST" });
   },
+
+  forgotPassword(email: string): Promise<null> {
+    return request<null>("/auth/forgot-password", {
+      method: "POST",
+      body: JSON.stringify({ email }),
+    });
+  },
+
+  resetPassword(input: {
+    email: string;
+    code: string;
+    password: string;
+  }): Promise<User> {
+    return request<User>("/auth/reset-password", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  },
 };
 
 export interface LeaderboardEntry {
