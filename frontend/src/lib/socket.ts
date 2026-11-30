@@ -1,3 +1,4 @@
+// Partly AI-assisted (Claude, Anthropic): sending the session cookie with the socket connection, reviewed by me.
 import { io, Socket } from "socket.io-client";
 
 const SOCKET_URL =

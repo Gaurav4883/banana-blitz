@@ -1,3 +1,4 @@
+// Partly AI-assisted (Claude, Anthropic): socket handshake auth, membership check, player list, leaderboard and race events, reviewed by me.
 import { Server as HttpServer } from "http";
 import { Server, Socket } from "socket.io";
 import { GameSessionStatus } from "@prisma/client";

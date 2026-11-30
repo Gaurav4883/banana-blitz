@@ -1,3 +1,4 @@
+// Partly AI-assisted (Claude, Anthropic): player list, race mode, invite links and reconnect UI, reviewed by me.
 "use client";
 
 import { useEffect, useRef, useState } from "react";

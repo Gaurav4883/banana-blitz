@@ -36,6 +36,8 @@ pnpm --filter backend test     # 30 tests: Banana API, auth helpers, race scorin
 pnpm --filter frontend lint
 ```
 
+GitHub Actions (`.github/workflows/ci.yml`) runs the same checks on every pull request, against a fresh PostgreSQL. `main` is protected: a pull request can only be merged once CI passes, and every pull request uses the review checklist in `.github/pull_request_template.md`.
+
 ## Documentation
 
 - [Architecture](docs/ARCHITECTURE.md): components, data model, flows, events, security

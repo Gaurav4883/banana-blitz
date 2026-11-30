@@ -1,3 +1,4 @@
+// Partly AI-assisted (Claude, Anthropic): auth screens, lobby, leaderboard, race mode, reconnect and error states, reviewed by me.
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";

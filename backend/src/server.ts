@@ -1,3 +1,4 @@
+// Partly AI-assisted (Claude, Anthropic): auth cookie wiring, player and leaderboard routes, reviewed by me.
 import { createServer } from "http";
 // app.ts loads .env (dotenv) when it's imported
 import app, { FRONTEND_ORIGIN } from "./app";
