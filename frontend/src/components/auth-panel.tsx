@@ -1,10 +1,11 @@
-// AI-assisted (Claude, Anthropic): sign in / guest screen, reviewed by me.
+// AI-assisted (Claude, Anthropic): sign in / guest / password reset screen, reviewed by me.
 "use client";
 
 import { useState } from "react";
 import { authApi, type User } from "@/lib/api";
 
-type Mode = "guest" | "login" | "register";
+// "reset" is the forgot password screen, reached from "Sign in"
+type Mode = "guest" | "login" | "register" | "reset";
 
 interface AuthPanelProps {
   onSignedIn: (user: User) => void;
@@ -14,7 +15,7 @@ interface AuthPanelProps {
   onCancel?: () => void;
 }
 
-const tabs: { mode: Mode; label: string }[] = [
+const tabs: { mode: Exclude<Mode, "reset">; label: string }[] = [
   { mode: "guest", label: "Play as guest" },
   { mode: "login", label: "Sign in" },
   { mode: "register", label: "Create account" },
@@ -34,6 +35,19 @@ export default function AuthPanel({
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  // password reset: step 1 asks for the email, step 2 for the code
+  const [resetCodeSent, setResetCodeSent] = useState(false);
+  const [resetCode, setResetCode] = useState("");
+  const [notice, setNotice] = useState("");
+
+  const switchMode = (next: Mode) => {
+    setMode(next);
+    setError("");
+    setNotice("");
+    setResetCodeSent(false);
+    setResetCode("");
+    setPassword("");
+  };
 
   const submit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -41,9 +55,21 @@ export default function AuthPanel({
     setError("");
 
     try {
+      if (mode === "reset" && !resetCodeSent) {
+        await authApi.forgotPassword(email);
+        setResetCodeSent(true);
+        setNotice(
+          "If an account uses this email, we sent it a 6 digit code. It works for 15 minutes.",
+        );
+        return;
+      }
+
       const user =
+        mode === "reset"
+          ? await authApi.resetPassword({ email, code: resetCode, password })
+          :
         mode === "guest"
-          ? await authApi.guest(displayName)
+            ? await authApi.guest(displayName)
           : mode === "login"
             ? await authApi.login(email, password)
             : await authApi.register({ displayName, email, password });
@@ -80,12 +106,9 @@ export default function AuthPanel({
             <button
               key={tab.mode}
               type="button"
-              onClick={() => {
-                setMode(tab.mode);
-                setError("");
-              }}
+              onClick={() => switchMode(tab.mode)}
               className={`rounded-lg px-2 py-2 text-xs font-semibold transition sm:text-sm ${
-                mode === tab.mode
+                mode === tab.mode || (mode === "reset" && tab.mode === "login")
                   ? "bg-yellow-400 text-slate-950"
                   : "text-slate-400 hover:text-white"
               }`}
@@ -97,7 +120,7 @@ export default function AuthPanel({
       )}
 
       <form onSubmit={submit} className="mt-6 space-y-3">
-        {mode !== "login" && (
+        {(mode === "guest" || mode === "register") && (
           <div>
             <label
               htmlFor="displayName"
@@ -133,38 +156,74 @@ export default function AuthPanel({
                 autoComplete="email"
                 value={email}
                 onChange={(event) => setEmail(event.target.value)}
+                readOnly={mode === "reset" && resetCodeSent}
                 required
                 className={inputClass}
               />
             </div>
 
-            <div>
-              <label
-                htmlFor="password"
-                className="mb-1 block text-sm text-slate-300"
-              >
-                Password
-              </label>
-              <input
-                id="password"
-                type="password"
-                autoComplete={
-                  mode === "login" ? "current-password" : "new-password"
-                }
-                value={password}
-                onChange={(event) => setPassword(event.target.value)}
-                minLength={mode === "register" ? 8 : undefined}
-                maxLength={128}
-                required
-                className={inputClass}
-              />
-              {mode === "register" && (
-                <p className="mt-1 text-xs text-slate-500">
-                  At least 8 characters.
-                </p>
-              )}
-            </div>
+            {mode === "reset" && resetCodeSent && (
+              <div>
+                <label
+                  htmlFor="resetCode"
+                  className="mb-1 block text-sm text-slate-300"
+                >
+                  Code from the email
+                </label>
+                <input
+                  id="resetCode"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  pattern="\d{6}"
+                  maxLength={6}
+                  value={resetCode}
+                  onChange={(event) =>
+                    setResetCode(event.target.value.replace(/\D/g, ""))
+                  }
+                  required
+                  className={`${inputClass} tracking-[0.4em]`}
+                />
+              </div>
+            )}
+
+            {(mode !== "reset" || resetCodeSent) && (
+              <div>
+                <label
+                  htmlFor="password"
+                  className="mb-1 block text-sm text-slate-300"
+                >
+                  {mode === "reset" ? "New password" : "Password"}
+                </label>
+                <input
+                  id="password"
+                  type="password"
+                  autoComplete={
+                    mode === "login" ? "current-password" : "new-password"
+                  }
+                  value={password}
+                  onChange={(event) => setPassword(event.target.value)}
+                  minLength={mode === "login" ? undefined : 8}
+                  maxLength={128}
+                  required
+                  className={inputClass}
+                />
+                {mode !== "login" && (
+                  <p className="mt-1 text-xs text-slate-500">
+                    At least 8 characters.
+                  </p>
+                )}
+              </div>
+            )}
           </>
+        )}
+
+        {notice && (
+          <div
+            role="status"
+            className="rounded-xl border border-slate-700 bg-slate-950 p-3 text-sm text-slate-300"
+          >
+            {notice}
+          </div>
         )}
 
         {error && (
@@ -187,8 +246,32 @@ export default function AuthPanel({
               ? "Start playing"
               : mode === "login"
                 ? "Sign in"
-                : "Create account"}
+                : mode === "register"
+                  ? "Create account"
+                  : resetCodeSent
+                    ? "Set new password"
+                    : "Send reset code"}
         </button>
+
+        {mode === "login" && (
+          <button
+            type="button"
+            onClick={() => switchMode("reset")}
+            className="w-full text-sm text-slate-400 underline-offset-4 hover:text-white hover:underline"
+          >
+            Forgot password?
+          </button>
+        )}
+
+        {mode === "reset" && (
+          <button
+            type="button"
+            onClick={() => switchMode("login")}
+            className="w-full text-sm text-slate-400 underline-offset-4 hover:text-white hover:underline"
+          >
+            Back to sign in
+          </button>
+        )}
 
         {onCancel && (
           <button

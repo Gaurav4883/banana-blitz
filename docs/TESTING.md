@@ -87,6 +87,17 @@ The old tests were for an in-memory `BananaService` class that was replaced by t
 | Unknown difficulty | 400 | Passed |
 | Leaderboard `limit=500` | at most 50 rows, no emails | Passed |
 
+### 3.5 Password reset (`tests/password-reset.test.ts`, supertest against the real app and DB)
+
+| Test | Expected | Result |
+|---|---|---|
+| Forgot password, known vs unknown email | both 200 with the **same** message; only the real account gets a code | Passed |
+| Code storage | only a hash in the database, never the code | Passed |
+| Wrong code vs unknown email | both 400 with the **same** message | Passed |
+| Right code | password changed, email marked verified, old session cookie signed out, old password rejected, new one works | Passed |
+| Reusing a code | 400 (single use) | Passed |
+| 5 wrong guesses sent at once, then the right code | 400 (the guess limit holds under concurrency) | Passed |
+
 ## 4. Manual and Browser Tests
 
 Recorded per phase in `VIDEO-NOTES.md`:

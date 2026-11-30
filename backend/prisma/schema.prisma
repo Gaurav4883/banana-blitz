@@ -56,6 +56,14 @@ model User {
   emailCodeSentAt    DateTime?
   emailCodeAttempts  Int       @default(0)
 
+  // Password reset ("forgot password"). Same idea as the email code: a
+  // 6 digit code, only its hash stored, short expiry, limited guesses.
+  // Kept apart from the verification code so one can't be used as the other.
+  resetCodeHash      String?
+  resetCodeExpiresAt DateTime?
+  resetCodeSentAt    DateTime?
+  resetCodeAttempts  Int       @default(0)
+
   isGuest      Boolean       @default(true)
   role         Role          @default(PLAYER)
   authSessions AuthSession[]

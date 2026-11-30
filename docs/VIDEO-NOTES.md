@@ -230,3 +230,34 @@ After Phase 3, multiplayer had no real point. Everyone saw the same puzzle, the 
 - **Session ID in `localStorage`** instead of the URL: it survives a refresh too, but can't be shared as a link, and two tabs would fight over it.
 - **Socket.IO connection state recovery** (it replays missed events): it needs the server to buffer events. Reloading from REST is simpler and always correct.
 - A puzzle can expire while you're offline; you see it as expired when you come back.
+
+## Phase 6: Password reset ("Forgot password?")
+
+### Flow
+1. On **Sign in**, "Forgot password?" asks for the email. `POST /api/v1/auth/forgot-password`.
+2. If the email belongs to an account with a password, the server makes a 6 digit code, stores **sha256(code)** in `User.resetCodeHash` with a 15 minute expiry, and emails the code.
+3. The player types the code and a new password. `POST /api/v1/auth/reset-password`.
+4. The server checks the code, saves the new scrypt hash, **deletes every `AuthSession` of that user**, and signs this browser in with a fresh cookie.
+
+### Security choices
+- **No account enumeration.** `forgot-password` always answers "If an account uses this email, a reset code is on its way", known email or not. The email is sent without waiting for it, so the response time doesn't give it away either. Every reset failure (unknown email, wrong code, expired, too many tries, already used) is the same `400` with the same message.
+- **Only the hash is stored.** Same as session tokens: a database leak doesn't give working codes.
+- **Limited guesses.** 5 guesses per code, 1 in a million each. The guess is counted in one `UPDATE ... WHERE resetCodeAttempts < 5` *before* checking it, so 10 requests sent at the same moment can't all get past the limit (a test sends 5 at once).
+- **Single use.** The password change only goes through if the code hash is still the one we checked, inside a transaction. Two requests with the same code: one wins.
+- **Sign out everywhere.** If someone stole a session cookie, resetting the password kills it.
+- **Separate from the verification code.** Own columns, so a verification code can't reset a password.
+- Getting the code proves the player owns the inbox, so a successful reset also marks the email as verified.
+- Rate limited by the same `credentialLimiter` as login (20 per 15 minutes per IP), plus one reset email per minute per account.
+
+### Tested
+- Automated: `tests/password-reset.test.ts` (6 tests, see `TESTING.md` 3.5).
+- Browser: Sign in, Forgot password?, email, code, new password, lands signed in on the dashboard.
+
+### Alternatives I considered
+- **Reset link with a long random token** (`/reset?token=...`) instead of a 6 digit code: stronger per guess and one click, but the token ends up in browser history, server logs and the `Referer` header, and the frontend needs a new page. The 6 digit code reuses the email verification design and the guess limit makes it safe.
+- **Security questions:** weak (answers are often public) and another secret to store.
+- **No reset, "Sign in with Google" (OAuth) instead:** the provider handles recovery, but guests and players without a Google account would be left out.
+
+### Limits
+- `forgot-password` does one more database write for a real account than for an unknown one. The time difference is tiny but not zero.
+- The rate limiter is in memory (resets on restart, not shared between servers).
