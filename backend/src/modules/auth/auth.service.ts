@@ -8,13 +8,18 @@ import {
 import { Prisma } from "@prisma/client";
 import { prisma } from "../../config/prisma";
 import { hashPassword, verifyPassword } from "./password";
-import { sendVerificationEmail } from "./mailer";
+import { sendPasswordResetEmail, sendVerificationEmail } from "./mailer";
 
 export const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 
 const EMAIL_CODE_TTL_MS = 15 * 60 * 1000;
 const EMAIL_CODE_MAX_ATTEMPTS = 5;
 const EMAIL_RESEND_COOLDOWN_MS = 60 * 1000;
+
+// password reset codes use the same rules as the email verification code
+const RESET_CODE_TTL_MS = 15 * 60 * 1000;
+const RESET_CODE_MAX_ATTEMPTS = 5;
+const RESET_COOLDOWN_MS = 60 * 1000;
 
 export interface AuthUser {
   id: string;
@@ -322,6 +327,142 @@ export class AuthService {
       },
       select: userSelect,
     });
+  }
+
+  /**
+   * "Forgot password", step 1. Emails a 6 digit reset code if the email
+   * belongs to an account with a password.
+   *
+   * It never says whether the email exists: the controller always answers
+   * "if an account exists we sent a code". The email is sent without
+   * waiting for it, so the response time is the same either way too.
+   */
+  async requestPasswordReset(emailInput: unknown) {
+    const email = cleanEmail(emailInput);
+
+    const user = await prisma.user.findUnique({
+      where: { email },
+      select: {
+        id: true,
+        displayName: true,
+        passwordHash: true,
+        resetCodeSentAt: true,
+      },
+    });
+
+    if (!user?.passwordHash) return;
+
+    // one code a minute per account, stops someone flooding an inbox
+    if (
+      user.resetCodeSentAt &&
+      Date.now() - user.resetCodeSentAt.getTime() < RESET_COOLDOWN_MS
+    ) {
+      return;
+    }
+
+    const code = randomInt(0, 1_000_000).toString().padStart(6, "0");
+
+    await prisma.user.update({
+      where: { id: user.id },
+      data: {
+        resetCodeHash: hashToken(code),
+        resetCodeExpiresAt: new Date(Date.now() + RESET_CODE_TTL_MS),
+        resetCodeSentAt: new Date(),
+        resetCodeAttempts: 0,
+      },
+    });
+
+    sendPasswordResetEmail(email, user.displayName, code).catch((error) =>
+      console.error("Password reset email failed:", error),
+    );
+  }
+
+  /**
+   * "Forgot password", step 2. Checks the code and sets the new password.
+   *
+   * Every failure gives the same RESET_CODE_INVALID error (unknown email,
+   * wrong code, expired, too many tries), so it can't be used to find out
+   * which emails have accounts. On success every old session is deleted,
+   * so anyone who was signed in with the old password is signed out.
+   */
+  async resetPassword(input: {
+    email?: unknown;
+    code?: unknown;
+    password?: unknown;
+  }) {
+    const password = checkPassword(input.password);
+
+    if (
+      typeof input.email !== "string" ||
+      typeof input.code !== "string" ||
+      !/^\d{6}$/.test(input.code.trim())
+    ) {
+      throw new Error("RESET_CODE_INVALID");
+    }
+
+    const user = await prisma.user.findUnique({
+      where: { email: input.email.trim().toLowerCase() },
+      select: { id: true, resetCodeHash: true, resetCodeExpiresAt: true },
+    });
+
+    if (
+      !user?.resetCodeHash ||
+      !user.resetCodeExpiresAt ||
+      user.resetCodeExpiresAt.getTime() < Date.now()
+    ) {
+      throw new Error("RESET_CODE_INVALID");
+    }
+
+    // Count the guess first, in one UPDATE with the limit in the WHERE.
+    // Ten guesses sent at the same moment can't all slip past the limit.
+    const counted = await prisma.user.updateMany({
+      where: { id: user.id, resetCodeAttempts: { lt: RESET_CODE_MAX_ATTEMPTS } },
+      data: { resetCodeAttempts: { increment: 1 } },
+    });
+
+    if (counted.count === 0) throw new Error("RESET_CODE_INVALID");
+
+    const matches = timingSafeEqual(
+      Buffer.from(hashToken(input.code.trim())),
+      Buffer.from(user.resetCodeHash),
+    );
+
+    if (!matches) throw new Error("RESET_CODE_INVALID");
+
+    const passwordHash = await hashPassword(password);
+
+    const updated = await prisma.$transaction(async (tx) => {
+      // only succeeds if the code is still the one we checked, so a code
+      // can be used once, even by two requests at the same time
+      const used = await tx.user.updateMany({
+        where: { id: user.id, resetCodeHash: user.resetCodeHash },
+        data: {
+          passwordHash,
+          resetCodeHash: null,
+          resetCodeExpiresAt: null,
+          resetCodeAttempts: 0,
+        },
+      });
+
+      if (used.count === 0) throw new Error("RESET_CODE_INVALID");
+
+      // sign out everywhere: a stolen session dies with the old password
+      await tx.authSession.deleteMany({ where: { userId: user.id } });
+
+      // getting the code proves they own the inbox, so the email counts
+      // as verified (only sets it if it wasn't already)
+      await tx.user.updateMany({
+        where: { id: user.id, emailVerifiedAt: null },
+        data: { emailVerifiedAt: new Date() },
+      });
+
+      return tx.user.findUniqueOrThrow({
+        where: { id: user.id },
+        select: userSelect,
+      });
+    });
+
+    return { user: updated, token: await this.createSession(user.id) };
   }
 }
 

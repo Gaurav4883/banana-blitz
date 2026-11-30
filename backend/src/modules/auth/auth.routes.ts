@@ -22,6 +22,12 @@ router.post("/guest", credentialLimiter, authController.guest);
 router.post("/register", credentialLimiter, authController.register);
 router.post("/login", credentialLimiter, authController.login);
 router.post("/logout", authController.logout);
+router.post(
+  "/forgot-password",
+  credentialLimiter,
+  authController.forgotPassword,
+);
+router.post("/reset-password", credentialLimiter, authController.resetPassword);
 router.get("/me", authController.me);
 router.post(
   "/verify-email",

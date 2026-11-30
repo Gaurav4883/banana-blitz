@@ -44,6 +44,10 @@ function sendError(res: Response, error: unknown) {
       status: 429,
       message: "Please wait a minute before asking for another code",
     },
+    RESET_CODE_INVALID: {
+      status: 400,
+      message: "That code is wrong or has expired, ask for a new one",
+    },
     EMAIL_SEND_FAILED: {
       status: 502,
       message: "Couldn't send the email right now, try again soon",
@@ -172,6 +176,40 @@ export const authController = {
           message: "A new code is on its way",
           data: null,
         });
+    } catch (error) {
+      return sendError(res, error);
+    }
+  },
+
+  async forgotPassword(req: Request, res: Response) {
+    try {
+      await authService.requestPasswordReset(req.body?.email);
+
+      // same answer whether or not the email has an account
+      return res.status(200).json({
+        success: true,
+        message: "If an account uses this email, a reset code is on its way",
+        data: null,
+      });
+    } catch (error) {
+      return sendError(res, error);
+    }
+  },
+
+  async resetPassword(req: Request, res: Response) {
+    try {
+      const { user, token } = await authService.resetPassword(req.body ?? {});
+
+      // the service already deleted every session of this user; this one
+      // may belong to someone else on a shared computer, so drop it too
+      await authService.revokeSession(getRequestToken(req));
+      signIn(res, token);
+
+      return res.status(200).json({
+        success: true,
+        message: "Password changed, you are signed in",
+        data: user,
+      });
     } catch (error) {
       return sendError(res, error);
     }
