@@ -1,0 +1,73 @@
+# AI-assisted (Claude, Anthropic): CI workflow, reviewed by me.
+#
+# Runs on every pull request to main and every push to main.
+# Branch protection on main requires the "backend" and "frontend" jobs to pass
+# before a pull request can be merged.
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+
+    # same database as docker-compose.yml, so the supertest suite runs for real
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: banana_user
+          POSTGRES_PASSWORD: banana_ci_password
+          POSTGRES_DB: banana_blitz
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U banana_user -d banana_blitz"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      DATABASE_URL: postgresql://banana_user:banana_ci_password@localhost:5433/banana_blitz?schema=public
+      FRONTEND_ORIGIN: http://localhost:3000
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: npx prisma generate
+      - run: npx prisma migrate deploy
+      - name: Type check
+        run: npx tsc --noEmit
+      - name: Tests
+        run: pnpm test
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Lint
+        run: pnpm lint
+      # next-env.d.ts and the route types (LayoutProps) are generated, not committed
+      - name: Type check
+        run: npx next typegen && npx tsc --noEmit

@@ -1,3 +1,4 @@
+// Partly AI-assisted (Claude, Anthropic): session membership and per-player scoring (race mode section marked below), reviewed by me.
 import {
   Difficulty,
   GameSessionStatus,

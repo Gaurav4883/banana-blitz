@@ -1,3 +1,4 @@
+// Partly AI-assisted (Claude, Anthropic): page title and description, reviewed by me.
 import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";

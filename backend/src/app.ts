@@ -1,3 +1,4 @@
+// Partly AI-assisted (Claude, Anthropic): split out of server.ts for the supertest suite, reviewed by me.
 // The Express app on its own, without listen() or Socket.IO.
 // Split out of server.ts so the tests can load it with supertest without
 // starting a real server on a port.

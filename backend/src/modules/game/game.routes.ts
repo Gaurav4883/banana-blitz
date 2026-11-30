@@ -1,3 +1,4 @@
+// Partly AI-assisted (Claude, Anthropic): session join route for membership checks, reviewed by me.
 import { Router } from "express";
 import { gameController } from "./game.controller";
 

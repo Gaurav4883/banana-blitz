@@ -1,3 +1,4 @@
+// Partly AI-assisted (Claude, Anthropic): auth checks, membership checks, leaderboard and race mode events, reviewed by me.
 import { Request, Response } from "express";
 import { gameService } from "./game.service";
 import {
