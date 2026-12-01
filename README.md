@@ -44,7 +44,7 @@ GitHub Actions (`.github/workflows/ci.yml`) runs the same checks on every pull r
 - [Architecture](docs/ARCHITECTURE.md): components, data model, flows, events, security
 - [Technical decisions](docs/TECHNICAL-DECISIONS.md): choices and alternatives
 - [Testing](docs/TESTING.md): manual and automated test record
-- [Video notes](docs/VIDEO-NOTES.md): per-phase design reasoning
+- [Video notes](docs/VIDEO-NOTES.md): the four themes (version control, events, interoperability, virtual identity), then the per-phase build log
 
 ## Version history
 
