@@ -8,6 +8,7 @@ Players race to solve puzzles from the [Banana API](https://marcconrad.com/uob/b
 ## Features
 
 - **Identity:** play as a guest, or register with email and password (scrypt). Guests can upgrade without losing their games. Email verification uses a 6-digit code, and "Forgot password?" resets the password with an emailed code (signing out every other session). Sessions are httpOnly cookies backed by the database, and logout really revokes them.
+- **Host controls:** games are joined with an 8 character invite code; the host can kick a player (they can't come back) or make a new code (old links stop working).
 - **Multiplayer race:** invite links, a live lobby with the player list and online status, per-player guesses, a speed bonus, a results screen and Play again.
 - **Difficulty:** Easy, Medium or Hard (time limit, guesses and points).
 - **Leaderboard and stats:** global ranking (verified accounts only), personal stats such as accuracy and best game.
@@ -32,7 +33,7 @@ Open http://localhost:3000. With no `SMTP_HOST` set, verification emails go to a
 ## Tests
 
 ```bash
-pnpm --filter backend test     # 36 tests: Banana API, auth helpers, race scoring, API security, password reset (needs the DB running)
+pnpm --filter backend test     # 44 tests: Banana API, auth helpers, race scoring, API security, password reset, host controls (needs the DB running)
 pnpm --filter frontend lint
 ```
 
@@ -59,6 +60,7 @@ Each feature was built on its own branch, merged through a reviewed pull request
 | v0.6.0 | Reconnect handling, error states, mobile layout |
 | v1.0.0 | Tests, docs and cleanup |
 | v1.1.0 | Password reset |
+| v1.2.0 | Host controls: kick a player, new invite code |
 
 ## AI assistance
 

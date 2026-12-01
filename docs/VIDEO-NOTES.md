@@ -261,3 +261,32 @@ After Phase 3, multiplayer had no real point. Everyone saw the same puzzle, the 
 ### Limits
 - `forgot-password` does one more database write for a real account than for an unknown one. The time difference is tiny but not zero.
 - The rate limiter is in memory (resets on restart, not shared between servers).
+
+## Phase 7: Host controls (kick a player, new invite code)
+
+### What changed
+- **Invite codes.** Each game has an 8 character code (`GameSession.inviteCode`, unique). Friends join with `POST /game/join { inviteCode }` or a link `/?invite=<code>`. The session id alone no longer lets anyone join: before, the id in the URL *was* the invite, and it could never be taken back.
+- **New code (host only).** `POST /game/sessions/:id/invite-code` swaps the code. Old links stop working; players already in the game stay. The server sends `game:invite-code` so everyone's "Copy link" uses the new one.
+- **Kick (host only).** `DELETE /game/sessions/:id/players/:userId` deletes the player's `SessionPlayer` row and adds them to `GameSession.kickedUserIds`. The server sends `game:kicked` to that player's sockets, takes them out of the room, and sends the new player list to the rest.
+- The host is the player who created the game (`GameSession.userId`).
+
+### Why it's built this way
+- **Authorization, not just authentication.** Being signed in isn't enough: the server checks the caller *is the host* (403 `NOT_HOST`) on every host action. The buttons are hidden for other players, but the server check is what matters.
+- **Kicked means kicked.** Deleting the membership row makes every existing check (REST 403, socket room join) refuse them with no new code. The `kickedUserIds` list stops them joining again, even with a fresh invite code.
+- **No race between kick and join.** Join and kick run in serializable transactions, so a join at the same moment as a kick can't sneak back in.
+- **REST changes, socket announces.** Same pattern as the rest of the game: the kick is a REST call that is validated and tested, and the socket events only tell browsers what happened.
+- **Codes are capability tokens.** Whoever has the code can join, like a "anyone with the link" share. Rotating it is how the host revokes it. No 0/O or 1/I in the alphabet, so codes can be read out loud. 32^8 is about 10^12 codes and joins are rate limited (30 per 15 min per IP), so guessing is not practical.
+
+### Tested
+- Automated: `tests/host-controls.test.ts` (8 tests, see `TESTING.md` 3.6).
+- Browser: host created a game, a second player joined with the code and appeared live with a Kick button; kick removed them from the list; "New code" changed the code; the kicked player got 403 with the new code; `/?invite=<code>` (lower case too) joined and the URL switched to `?game=<id>`; a wrong code shows an error on the dashboard.
+
+### Alternatives I considered
+- **Separate `SessionBan` table** instead of the `kickedUserIds` array: more "proper" relational design, but one more table and join for a list that holds a handful of ids per game.
+- **Ban by IP** as well: a kicked guest can make a new guest account and join again if they still have a valid code. Blocking IPs would also block everyone else on the same Wi-Fi. The host can make a new code instead.
+- **Approve each join (waiting room):** stronger, but slower to start a game with friends.
+
+### Limits
+- A kicked **guest** can come back as a *new* guest if they still have the current code. Fix: the host presses "New code".
+- If the host leaves, nobody else can kick or make codes (no host hand-over).
+- No retry if two games ever got the same code (1 in 10^12); the unique index turns it into an error instead of a shared code.

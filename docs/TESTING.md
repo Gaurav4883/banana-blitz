@@ -98,6 +98,19 @@ The old tests were for an in-memory `BananaService` class that was replaced by t
 | Reusing a code | 400 (single use) | Passed |
 | 5 wrong guesses sent at once, then the right code | 400 (the guess limit holds under concurrency) | Passed |
 
+### 3.6 Host controls (`tests/host-controls.test.ts`, supertest against the real app and DB)
+
+| Test | Expected | Result |
+|---|---|---|
+| Invite code format | 8 characters, no 0/O/1/I | Passed |
+| Wrong or malformed code | 404 | Passed |
+| Non-host makes a new code | 403 | Passed |
+| Host makes a new code | old code 404, new code joins, existing players keep access | Passed |
+| Non-host kicks | 403 | Passed |
+| Host kicks themselves | 400 | Passed |
+| Kicked player | 403 on the game, 403 joining again even with a fresh code | Passed |
+| Kick someone not in the game | 404 | Passed |
+
 ## 4. Manual and Browser Tests
 
 Recorded per phase in `VIDEO-NOTES.md`:
