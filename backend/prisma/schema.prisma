@@ -91,6 +91,12 @@ model GameSession {
   // race mode: game ends after this many puzzles, highest score wins
   puzzlesPerGame Int        @default(5)
 
+  // Friends join with this code, not the session id. The host can swap it
+  // for a new one, then old links stop working (players already in stay).
+  inviteCode    String   @unique
+  // players the host kicked; they can't join again with any invite code
+  kickedUserIds String[] @default([])
+
   score         Int @default(0)
   totalPuzzles  Int @default(0)
   solvedPuzzles Int @default(0)

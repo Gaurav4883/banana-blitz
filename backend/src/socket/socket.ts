@@ -1,4 +1,4 @@
-// Partly AI-assisted (Claude, Anthropic): socket handshake auth, membership check, player list, leaderboard and race events, reviewed by me.
+// Partly AI-assisted (Claude, Anthropic): socket handshake auth, membership check, player list, leaderboard and race events, kick, reviewed by me.
 import { Server as HttpServer } from "http";
 import { Server, Socket } from "socket.io";
 import { GameSessionStatus } from "@prisma/client";
@@ -257,6 +257,30 @@ export async function emitPlayers(sessionId: string): Promise<void> {
   } catch (error) {
     console.error("Failed to send player list:", error);
   }
+}
+
+/**
+ * After the host kicks someone: every socket of that user (they may have
+ * two tabs open) is told and taken out of the room, so they stop getting
+ * this game's events straight away. Rejoining the room is blocked by the
+ * membership check in handleJoinGame.
+ */
+export async function removeUserFromRoom(
+  sessionId: string,
+  userId: string,
+): Promise<void> {
+  if (!io) return;
+
+  const roomName = getRoomName(sessionId);
+  const sockets = await io.in(roomName).fetchSockets();
+
+  for (const s of sockets) {
+    if (s.data.user?.id !== userId) continue;
+    s.emit("game:kicked", { sessionId });
+    s.leave(roomName);
+  }
+
+  broadcastPlayerCount(sessionId);
 }
 
 /**
