@@ -1,7 +1,144 @@
-# Video notes (virtual identity)
+# Video notes
 
-Notes for explaining my design choices in the video and to my tutor.
+Notes for explaining my design choices in the video and to my tutor. These are notes to talk from, not a script to read out.
 (Parts of the code were written with AI help from Claude. These notes are my explanation of how it works.)
+
+- **Part 1** covers the four themes of the brief. Each one is set out as: what I built, why, the alternative I rejected, and the limitations.
+- **Part 2** is the build log, phase by phase, with the details and test results behind Part 1.
+
+Rough plan for 10 minutes: demo about 1.5 min, then about 2 min per theme. Open the file named in each point instead of describing it from memory.
+
+# Part 1: The four themes
+
+## 1. Version control
+
+### What I built
+- One Git repository on GitHub, a **pnpm workspace** with `backend/` and `frontend/` side by side.
+- **One branch per feature** (`feature/player-identity`, `feature/race-mode`, `feature/password-reset`, `feature/host-controls`...). Each one is merged into `main` with a **pull request** and then **tagged** (`v0.1.0` to `v1.2.0`, see the README table).
+- **Conventional Commits** (`feat(auth): ...`, `fix(frontend): ...`, `test: ...`), so `git log` reads as a change list.
+- **CI on every pull request** (`.github/workflows/ci.yml`): the backend is type checked and its tests run against a real PostgreSQL service container; the frontend is linted and type checked. **Branch protection** on `main` means a PR can't be merged until CI is green.
+- **PR template with a review checklist** (`.github/pull_request_template.md`): auth checks, input validation, no secrets sent to the browser, migrations, AI marking.
+- **The database schema is versioned too.** Every schema change is a Prisma migration in `backend/prisma/migrations/`, committed with the feature that needs it, so checking out any tag gives code and database structure that match.
+- **Dependencies are pinned** by `pnpm-lock.yaml`; CI installs with `--frozen-lockfile`, so it builds exactly what I built.
+- **Code organised into components** that version cleanly: `routes -> controller -> service` per module (`auth`, `game`, `players`, `banana`), Socket.IO in `socket/`, the React UI in `components/`. A feature mostly touches its own module, so PRs stay small and conflicts are rare.
+- **AI help is traceable**: files have an `AI-assisted (Claude, Anthropic)` header, commits have a `Co-Authored-By: Claude` line.
+
+### Why
+- Feature branches keep `main` always working: half-finished work never breaks the demo.
+- A PR is the place a change gets checked (CI + checklist) before it lands. CI catches what I forget, like a test I didn't re-run.
+- Tags mark versions I can go back to and compare (`git diff v1.0.0 v1.2.0`).
+- A monorepo means one PR can change the API and the UI that calls it together. They can't get out of step.
+
+### Alternatives I rejected
+- **GitFlow** (`develop`, `release/*`, `hotfix/*` branches): built for teams shipping scheduled releases. Too much ceremony for one developer; feature branches off `main` are enough.
+- **Committing straight to `main` without PRs**: fastest, but no CI gate and no record of why a change was made.
+- **Two repositories** (frontend and backend apart): each could be versioned on its own, but every API change would need two coordinated releases.
+- **Squash merging**: a cleaner `main` history, but it loses the small commits inside a feature. I kept merge commits so each PR shows as a unit in the graph.
+
+### Limitations
+- I'm the only developer, so code review means me reviewing my own PRs against the checklist. GitHub doesn't let you approve your own PR, so "required approvals" is off.
+- Much of the work was committed in a few long sessions (many commits on 2026-11-05) rather than spread over weeks.
+- `v0.3.0` and `v0.4.0` point at the same commit: the leaderboard was finished on the race mode branch, so it had no merge of its own to tag.
+- CI and branch protection were added near the end (`v1.0.1`), so the early PRs had no automated checks.
+
+## 2. Event-driven programming
+
+### What I built
+- **Browser (DOM) events** drive the UI: React `onSubmit`, `onClick` and `onChange` handlers call the API and update state.
+- **Socket.IO events** push changes to every player in a game room. Server to room: `game:players`, `game:puzzle-updated`, `game:answer-updated`, `game:puzzle-skipped`, `game:finished`, `game:invite-code`, `game:player-joined/left`, `game:player-count`. To one player: `game:kicked`. To everyone: `leaderboard:changed`. Client to server: `game:join`, `game:leave`.
+- **Connection events**: `connect`, `disconnect` and `connect_error` drive the "Reconnecting..." banner, and every reconnect re-joins the room and reloads the game from REST (`game-lobby.tsx`).
+- **Server side**: Node's event loop handles each HTTP request and socket message as an event. The `io.use()` middleware runs on each socket's handshake to check the session cookie. `disconnecting` updates who is online.
+- **Pattern: REST changes the state, Socket.IO announces it.** For example, `submitAnswer` in `game.controller.ts` saves the answer in a transaction, then emits `game:answer-updated`, `game:players` and `leaderboard:changed`.
+
+### Why
+- The game is a race: players must see a correct answer the moment it happens. Pushing an event is instant; waiting for the next poll is not.
+- Keeping every change on REST gives **one write path**: validated, authorised and covered by the supertest tests. The socket side only reports what already happened.
+- Events are "fire and forget". The database is the source of truth, so a missed event is fixed by reloading from REST. That is what makes reconnect safe.
+- Rooms (`game:<sessionId>`) mean an event only reaches the players of that game. Joining a room is checked against `SessionPlayer`, so non-players can't listen in.
+- `leaderboard:changed` is only a "please refetch" ping. Clients ask REST for the numbers, so there is one source of truth and the messages stay small.
+
+### Alternatives I rejected
+- **Polling** (ask the server every second): simple, but slow to notice changes and lots of wasted requests.
+- **Server-Sent Events**: one-way, server to browser. That would actually fit, because browsers send their changes over REST anyway. I picked Socket.IO for its rooms, automatic reconnect, and fallback to HTTP long-polling if WebSockets are blocked.
+- **Raw WebSocket**: no rooms, reconnect or fallback; I would have to build them.
+- **Sending game actions over the socket** (answers as socket messages): a little lower latency, but a second path to validate and secure, and harder to test.
+
+### Limitations
+- Rooms live in one server's memory. Running two backend servers would need the Socket.IO Redis adapter.
+- The socket checks the cookie only at the handshake: after logout an open socket stays open until it disconnects.
+- No event replay: events sent while you were offline are lost, and the page reloads from REST instead (Socket.IO's connection state recovery could replay them).
+- The countdown timer is a display only. The server checks time on every action, so it can't be cheated, but the two can disagree by a second.
+
+## 3. Interoperability
+
+### What I built
+- **Banana API** (someone else's service, `marcconrad.com/uob/banana`): my backend calls it over **HTTPS** with `fetch` and gets **JSON** back with a puzzle image URL and the solution (`banana.service.ts`).
+  - It labels its JSON as `text/html`, so I read the body as text and parse it myself instead of trusting the header.
+  - I check the shape (`question` is a string, `solution` a finite number) and that the image URL is HTTPS before using it.
+  - 15 second timeout with `AbortController`, so a slow API can't hang a request.
+  - The browser loads the puzzle **image** straight from the Banana server with an `<img>` tag; the **solution** stays on my server.
+- **Browser and my backend**: a REST API with JSON. Every response has the same `{ success, message, data }` shape, and errors use proper HTTP status codes (400, 401, 403, 404, 409, 429). The frontend (port 3000) and backend (port 5000) are different origins, so **CORS** allows the frontend origin with credentials, so the cookie can be sent.
+- **Real-time**: Socket.IO (WebSocket with an HTTP long-polling fallback) between the browser and Node.
+- **Email**: SMTP through Nodemailer, to Gmail or any SMTP server, or an Ethereal test inbox in development.
+- **Database**: PostgreSQL 17 in Docker, reached by Prisma over the PostgreSQL wire protocol. The same Docker image runs locally and in CI.
+- Different languages and runtimes working together: TypeScript on Node, React in the browser, SQL in PostgreSQL, and the Banana API on someone else's server (PHP). JSON and HTTP are the common ground.
+
+### Why
+- Calling the Banana API **from the backend** keeps the solution secret (the browser never gets it) and avoids CORS problems with a server I don't control.
+- I treat the API's response as **untrusted input**, because it's outside my control: its content type was already wrong, so its data could be too.
+- JSON over HTTP is what every language can speak, so the frontend, the tests (supertest) and `curl` can all use the same API.
+- A consistent response shape means the frontend has one `request()` function that handles every success and error the same way.
+
+### Alternatives I rejected
+- **Calling the Banana API from the browser**: less code, but the solution would reach the browser (anyone could read it in DevTools) and it would depend on the provider's CORS settings.
+- **GraphQL**: clients ask for exactly the fields they want. Useful with many different clients; for one frontend REST is simpler and easier to secure route by route.
+- **SOAP / XML web services**: formal contracts (WSDL), but heavy, and the Banana API only offers JSON anyway.
+- **gRPC**: fast binary calls between services, but browsers can't call it directly without a proxy.
+
+### Limitations
+- If the Banana API is down, no new puzzles can be made. There is no retry or cache; the error is shown and the player can try again.
+- The API's format is not versioned. If it changes, my validation turns that into a clean error, not a crash, but the game stops getting puzzles.
+- The puzzle image comes from a third-party server, so its availability and privacy (it sees the player's IP) are outside my control.
+- My own API has no machine-readable contract (OpenAPI); `docs/ARCHITECTURE.md` and the tests are the documentation.
+
+## 4. Virtual identity
+
+### What I built
+- **Two kinds of identity**: a **guest** (just a display name) or an **account** (email + password). A guest can upgrade later and the **same** `User` row keeps their games.
+- **Passwords** hashed with **scrypt** (random salt, built into Node). Login gives the same error for a wrong email or a wrong password, and runs a dummy hash for unknown emails so the timing is similar.
+- **Sessions**: a random 32 byte token in a cookie `bb_session` that is `httpOnly`, `SameSite=Lax` and `Secure` in production. The database stores only **sha256(token)** with a 7 day expiry. Logout deletes the row, so the session is dead at once.
+- **The same cookie** authenticates REST requests (`loadUser` / `requireAuth` middleware) and Socket.IO connections (`io.use()` on the handshake).
+- **Email verification**: a 6 digit code (`crypto.randomInt`), only its hash stored, 15 minutes, 5 guesses, 1 resend a minute.
+- **Password reset**: an emailed 6 digit code with the same protections. It never says whether the email has an account, a code works once, and a reset signs out every other session.
+- **Authorization** on top of authentication: only players of a game can read or play it (403 `NOT_A_PLAYER`, stops IDOR); only the host can kick or make a new invite code (403 `NOT_HOST`); only verified accounts appear on the leaderboard.
+- **Rate limiting** on login, register, guest, verification and reset (20 per 15 min per IP), and on joining with invite codes (30 per 15 min).
+
+### Why
+- Server-side sessions can be **revoked**: logout, password reset and "sign out everywhere" just delete rows.
+- `httpOnly` means JavaScript, including an XSS attack, can't read the token. `SameSite=Lax` stops the cookie going with most cross-site requests (CSRF).
+- Hashing tokens, codes and passwords means a database leak doesn't hand out working logins.
+- Guests keep the game easy to start; accounts and verification are there for people who want to keep scores and rank.
+- Not revealing which emails exist (login, reset) stops attackers building a list of real accounts.
+
+### Alternatives I rejected
+- **JWT**: no database lookup per request, but a JWT can't be revoked before it expires without a blocklist, which brings the database back.
+- **Token in `localStorage`** sent in an `Authorization` header: any script on the page could read and steal it.
+- **OAuth / "Sign in with Google"**: no passwords for me to store, and recovery handled by Google, but guests and people without a Google account would be left out. It would be a good second option next to email and password.
+- **Magic links** instead of codes: one click, but the token ends up in URLs, browser history and logs, and email scanners can "click" it.
+- **Account lockout** after failed logins: an attacker could lock other people out on purpose. Rate limiting by IP slows guessing without that risk.
+- **Passkeys (WebAuthn)**: phishing resistant and no password at all. The strongest option, but more work, and not every player's device supports it.
+
+### Limitations
+- No second factor (2FA).
+- CSRF protection relies on `SameSite=Lax` plus CORS, not a CSRF token.
+- An open socket stays connected after logout until it drops (only the handshake is checked).
+- The rate limiter is in memory: it resets on restart and isn't shared between servers (Redis would fix that).
+- A kicked **guest** can come back as a new guest if they still have the current invite code (the host can make a new code).
+- A 6 digit code hash could be brute forced offline if the database leaked. It expires in 15 minutes, and an HMAC with a server secret would fix it.
+
+# Part 2: Build log
+
+Phase by phase, as it was built. Some limits listed in early phases were fixed later; those are marked.
 
 ## Phase 1: Player identity
 
@@ -70,14 +207,14 @@ Notes for explaining my design choices in the video and to my tutor.
 
 - A socket that is already connected stays connected after logout until it disconnects (only the handshake is checked).
 - The rate limiter memory store resets on restart and isn't shared between servers (Redis would fix it).
-- No email verification or password reset.
-- Any signed-in player can still join any session if they know the ID. Session ownership and the player list come next (Phase 2).
+- No email verification or password reset. *(Fixed: verification later in Phase 1, password reset in Phase 6.)*
+- Any signed-in player can still join any session if they know the ID. *(Fixed: membership in Phase 2, invite codes in Phase 7.)*
 
 ### Demo script for the video
 
 1. Open the app and play as a guest called "Alice". Show the `bb_session` cookie in DevTools > Application > Cookies, with HttpOnly ticked.
 2. In the console, type `document.cookie` and show that `bb_session` is not there (httpOnly).
-3. In another browser, create an account for "Bob" and join Alice's session ID. Alice sees "Bob joined the game".
+3. In another browser, create an account for "Bob" and join with Alice's invite code. Alice sees Bob appear in the player list.
 4. Sign out, then try `fetch("http://localhost:5000/api/v1/game/sessions", {method:"POST", credentials:"include"})` and show the 401.
 5. Show the `AuthSession` table in Prisma Studio: only hashes, no raw tokens.
 
@@ -97,7 +234,7 @@ When Bob answered correctly, Alice's browser also said "Correct answer, you scor
 ### Ownership / authorization
 
 - `SessionPlayer` table with `@@unique([gameSessionId, userId])`. The **database** stops duplicate joins, not just the app code.
-- You become a player by creating a session (host) or calling `POST /sessions/:id/join`.
+- You become a player by creating a session (host) or joining it. *(Since Phase 7 you join with the invite code, `POST /game/join`.)*
 - Reading a session, creating puzzles, answering and skipping all check membership. A non-player gets **403** `NOT_A_PLAYER`.
 - The Socket.IO `game:join` also checks membership, so non-players don't get the live events either.
 - This prevents **IDOR** (insecure direct object reference): knowing an ID isn't enough, you have to be a member. The demo for this is in the test below.
@@ -119,8 +256,8 @@ When Bob answered correctly, Alice's browser also said "Correct answer, you scor
 
 ### Alternatives / limits
 
-- The invite code is the session ID (a cuid, hard to guess). Better: a short separate join code that the host can rotate, or invite-only sessions.
-- A host can't kick players yet.
+- The invite code is the session ID (a cuid, hard to guess). Better: a short separate join code that the host can rotate, or invite-only sessions. *(Fixed in Phase 7.)*
+- A host can't kick players yet. *(Fixed in Phase 7.)*
 
 ## Phase 3: Leaderboard and player stats
 
@@ -203,7 +340,7 @@ After Phase 3, multiplayer had no real point. Everyone saw the same puzzle, the 
 ## Phase 5: Reconnect, loading/error states and mobile
 
 ### Disconnect and reconnect
-- **The game is in the URL** (`?game=<id>`, kept up to date with `history.replaceState`). A refresh, a closed tab or a phone losing signal doesn't lose the game: on load the page sees `?game=` and joins again. The same link is the **invite link** ("Copy link" in the lobby). A friend who opens it picks a name and goes straight into the game.
+- **The game is in the URL** (`?game=<id>`, kept up to date with `history.replaceState`). A refresh, a closed tab or a phone losing signal doesn't lose the game: on load the page sees `?game=` and joins again. The same link was the **invite link** ("Copy link" in the lobby). A friend who opens it picks a name and goes straight into the game. *(Since Phase 7 the invite link is `?invite=<code>`; `?game=<id>` only works for players already in the game.)*
 - **Socket drops:** Socket.IO reconnects by itself, but the server forgets the rooms, so every (re)connect sends `game:join` again. After a *re*connect the page also reloads the game from REST, because any events sent while we were offline (answers, a new puzzle, game over) were missed. Events are fire-and-forget; the database is the source of truth.
 - A yellow **"Connection lost. Reconnecting... your game is saved"** banner shows while the socket is down. Nothing is lost, because every score and guess is already in PostgreSQL.
 
