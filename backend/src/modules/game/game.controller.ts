@@ -1,4 +1,4 @@
-// Partly AI-assisted (Claude, Anthropic): auth checks, membership checks, leaderboard and race mode events, reviewed by me.
+// Partly AI-assisted (Claude, Anthropic): auth checks, membership checks, leaderboard and race mode events, host controls, reviewed by me.
 import { Request, Response } from "express";
 import { gameService } from "./game.service";
 import {
@@ -6,6 +6,7 @@ import {
   emitLeaderboardChanged,
   emitPlayers,
   emitToGameSession,
+  removeUserFromRoom,
 } from "../../socket/socket";
 
 // If an action ended the game (e.g. the last puzzle expired) the error is
@@ -63,6 +64,26 @@ function sendError(res: Response, error: unknown) {
     GAME_FINISHED: {
       status: 409,
       message: "This game is over",
+    },
+    INVITE_CODE_INVALID: {
+      status: 404,
+      message: "That invite code doesn't match any game. Ask the host for a new one.",
+    },
+    KICKED_FROM_GAME: {
+      status: 403,
+      message: "The host removed you from this game",
+    },
+    NOT_HOST: {
+      status: 403,
+      message: "Only the host can do that",
+    },
+    CANNOT_KICK_SELF: {
+      status: 400,
+      message: "The host can't kick themselves",
+    },
+    PLAYER_NOT_FOUND: {
+      status: 404,
+      message: "That player is not in this game",
     },
     GAME_CONFLICT: {
       status: 409,
@@ -251,17 +272,65 @@ export const gameController = {
     }
   },
 
-  async joinSession(req: Request, res: Response) {
+  async joinByInvite(req: Request, res: Response) {
     try {
-      const sessionId = req.params.sessionId as string;
-      const session = await gameService.joinSession(sessionId, req.user!.id);
+      const session = await gameService.joinByInviteCode(
+        req.body?.inviteCode,
+        req.user!.id,
+      );
 
-      void emitPlayers(sessionId);
+      void emitPlayers(session.id);
 
       return res.status(200).json({
         success: true,
         message: "Joined the game",
         data: session,
+      });
+    } catch (error) {
+      return sendError(res, error);
+    }
+  },
+
+  async kickPlayer(req: Request, res: Response) {
+    try {
+      const sessionId = req.params.sessionId as string;
+      const userId = req.params.userId as string;
+
+      await gameService.kickPlayer(sessionId, req.user!.id, userId);
+
+      // REST changed the data, now the socket side catches up: the kicked
+      // player's sockets leave the room and get told, everyone else gets the
+      // new player list
+      await removeUserFromRoom(sessionId, userId);
+      void emitPlayers(sessionId);
+
+      return res.status(200).json({
+        success: true,
+        message: "Player removed",
+        data: null,
+      });
+    } catch (error) {
+      return sendError(res, error);
+    }
+  },
+
+  async rotateInviteCode(req: Request, res: Response) {
+    try {
+      const sessionId = req.params.sessionId as string;
+      const inviteCode = await gameService.rotateInviteCode(
+        sessionId,
+        req.user!.id,
+      );
+
+      emitToGameSession(sessionId, "game:invite-code", {
+        sessionId,
+        inviteCode,
+      });
+
+      return res.status(200).json({
+        success: true,
+        message: "New invite code made, old links no longer work",
+        data: { inviteCode },
       });
     } catch (error) {
       return sendError(res, error);

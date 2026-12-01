@@ -1,14 +1,28 @@
-// Partly AI-assisted (Claude, Anthropic): session membership and per-player scoring (race mode section marked below), reviewed by me.
+// Partly AI-assisted (Claude, Anthropic): session membership and per-player scoring (race mode section marked below), host controls (kick, invite codes), reviewed by me.
 import {
   Difficulty,
   GameSessionStatus,
   Prisma,
   PuzzleStatus,
 } from "@prisma/client";
+import { randomInt } from "node:crypto";
 import { prisma } from "../../config/prisma";
 import { bananaApiService } from "../banana/banana.service";
 
 const MAX_TRANSACTION_RETRIES = 3;
+
+// No 0/O or 1/I, so a code read out loud or typed from a phone is not
+// mixed up. 32 letters ^ 8 = about 10^12 codes, too many to guess.
+const INVITE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+// ponytail: no retry on a duplicate code (1 in 10^12 per game); the unique
+// index turns it into a 500 instead of two games sharing a code.
+function newInviteCode() {
+  return Array.from(
+    { length: 8 },
+    () => INVITE_ALPHABET[randomInt(INVITE_ALPHABET.length)],
+  ).join("");
+}
 
 // AI-assisted (Claude, Anthropic): race mode rules below, reviewed by me.
 
@@ -41,6 +55,9 @@ export function calculatePoints(basePoints: number, elapsedMs: number) {
 
 const sessionSelect = {
   id: true,
+  // the host (player who created the game), only they can kick or change the code
+  userId: true,
+  inviteCode: true,
   status: true,
   difficulty: true,
   puzzlesPerGame: true,
@@ -154,30 +171,103 @@ export class GameService {
   }
 
   /**
-   * Join an active session as a player. Calling it twice is fine,
-   * upsert + the unique (session, user) index means no duplicate rows.
+   * Join a game with its invite code. Calling it twice is fine: upsert +
+   * the unique (session, user) index means no duplicate rows. Serializable,
+   * so a join can't slip in at the same moment the host kicks this player.
    */
-  async joinSession(sessionId: string, userId: string) {
-    const session = await prisma.gameSession.findUnique({
-      where: { id: sessionId },
-      select: { status: true },
-    });
+  async joinByInviteCode(inviteCode: unknown, userId: string) {
+    const code =
+      typeof inviteCode === "string" ? inviteCode.trim().toUpperCase() : "";
 
-    if (!session) {
-      throw new Error("GAME_SESSION_NOT_FOUND");
+    if (!/^[A-Z0-9]{8}$/.test(code)) {
+      throw new Error("INVITE_CODE_INVALID");
     }
 
-    if (session.status !== GameSessionStatus.ACTIVE) {
-      throw new Error("GAME_SESSION_NOT_ACTIVE");
-    }
+    const sessionId = await this.runSerializableTransaction(async (tx) => {
+      const session = await tx.gameSession.findUnique({
+        where: { inviteCode: code },
+        select: { id: true, status: true, kickedUserIds: true },
+      });
 
-    await prisma.sessionPlayer.upsert({
-      where: { gameSessionId_userId: { gameSessionId: sessionId, userId } },
-      create: { gameSessionId: sessionId, userId },
-      update: {},
+      // an old code (after the host made a new one) is just "invalid"
+      if (!session) throw new Error("INVITE_CODE_INVALID");
+
+      if (session.status !== GameSessionStatus.ACTIVE) {
+        throw new Error("GAME_SESSION_NOT_ACTIVE");
+      }
+
+      if (session.kickedUserIds.includes(userId)) {
+        throw new Error("KICKED_FROM_GAME");
+      }
+
+      await tx.sessionPlayer.upsert({
+        where: { gameSessionId_userId: { gameSessionId: session.id, userId } },
+        create: { gameSessionId: session.id, userId },
+        update: {},
+      });
+
+      return session.id;
     });
 
     return this.getSession(sessionId, userId);
+  }
+
+  /** Throws NOT_HOST unless userId created this (active) game. */
+  private async assertHost(
+    sessionId: string,
+    userId: string,
+    db: Prisma.TransactionClient = prisma,
+  ) {
+    const session = await db.gameSession.findUnique({
+      where: { id: sessionId },
+      select: { userId: true, status: true },
+    });
+
+    if (!session) throw new Error("GAME_SESSION_NOT_FOUND");
+    if (session.userId !== userId) throw new Error("NOT_HOST");
+    if (session.status !== GameSessionStatus.ACTIVE) {
+      throw new Error("GAME_SESSION_NOT_ACTIVE");
+    }
+  }
+
+  /**
+   * Host removes a player. Their SessionPlayer row goes, so every game
+   * action (and the socket room) now answers 403, and their id is added to
+   * kickedUserIds so no invite code lets them back in.
+   */
+  async kickPlayer(sessionId: string, hostId: string, targetUserId: string) {
+    if (targetUserId === hostId) throw new Error("CANNOT_KICK_SELF");
+
+    await this.runSerializableTransaction(async (tx) => {
+      await this.assertHost(sessionId, hostId, tx);
+
+      const removed = await tx.sessionPlayer.deleteMany({
+        where: { gameSessionId: sessionId, userId: targetUserId },
+      });
+
+      if (removed.count === 0) throw new Error("PLAYER_NOT_FOUND");
+
+      await tx.gameSession.update({
+        where: { id: sessionId },
+        data: { kickedUserIds: { push: targetUserId } },
+      });
+    });
+  }
+
+  /**
+   * Host swaps the invite code. Links with the old code stop working;
+   * players who already joined are not affected.
+   */
+  async rotateInviteCode(sessionId: string, hostId: string) {
+    await this.assertHost(sessionId, hostId);
+
+    const { inviteCode } = await prisma.gameSession.update({
+      where: { id: sessionId },
+      data: { inviteCode: newInviteCode() },
+      select: { inviteCode: true },
+    });
+
+    return inviteCode;
   }
 
   async createSession(userId: string, difficulty: unknown = "MEDIUM") {
@@ -195,6 +285,7 @@ export class GameService {
         puzzlesPerGame: PUZZLES_PER_GAME,
         // the player who created the game (host)
         userId,
+        inviteCode: newInviteCode(),
         // and the host is also the first player
         players: { create: { userId } },
       },

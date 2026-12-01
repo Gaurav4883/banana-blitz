@@ -1,8 +1,9 @@
-// Partly AI-assisted (Claude, Anthropic): player list, race mode, invite links and reconnect UI, reviewed by me.
+// Partly AI-assisted (Claude, Anthropic): player list, race mode, invite links and reconnect UI, host controls, reviewed by me.
 "use client";
 
 import { useEffect, useRef, useState } from "react";
 import { socket } from "@/lib/socket";
+import { gameApi } from "@/lib/api";
 import PlayerStatsCard from "@/components/player-stats";
 
 import type { Puzzle, AnswerResult, Player } from "@/lib/api";
@@ -22,6 +23,12 @@ export interface SharedAnswerUpdate {
 
 interface GameLobbyProps {
   sessionId: string;
+  inviteCode: string;
+  // the host sees "New code" and a Kick button next to each player
+  isHost: boolean;
+  onInviteCodeChanged: (inviteCode: string) => void;
+  // the host removed me: the page goes back to the dashboard
+  onKicked: () => void;
   onPuzzleUpdated: (puzzle: Puzzle) => void;
   onAnswerUpdated: (update: SharedAnswerUpdate) => void;
   onPuzzleSkipped: (puzzleId: string) => void;
@@ -37,6 +44,10 @@ interface GameLobbyProps {
 
 export default function GameLobby({
   sessionId,
+  inviteCode,
+  isHost,
+  onInviteCodeChanged,
+  onKicked,
   onPuzzleUpdated,
   onAnswerUpdated,
   onPuzzleSkipped,
@@ -55,6 +66,7 @@ export default function GameLobby({
   const [joined, setJoined] = useState(false);
   const [playerCount, setPlayerCount] = useState(0);
   const [notification, setNotification] = useState("");
+  const [hostBusy, setHostBusy] = useState(false);
 
   // The socket listeners below are set up once per game. Keeping the
   // callbacks in a ref means they always call the latest version from the
@@ -67,10 +79,14 @@ export default function GameLobby({
     onGameFinished,
     onConnectionChange,
     onReconnected,
+    onInviteCodeChanged,
+    onKicked,
   });
 
   useEffect(() => {
     callbacks.current = {
+      onInviteCodeChanged,
+      onKicked,
       onPuzzleUpdated,
       onAnswerUpdated,
       onPuzzleSkipped,
@@ -102,6 +118,18 @@ export default function GameLobby({
     const handlePlayers = (data: { sessionId: string; players: Player[] }) => {
       if (data.sessionId === sessionId)
         callbacks.current.onPlayersUpdated(data.players);
+    };
+
+    // the host made a new code, everyone's "Copy link" uses it from now on
+    const handleInviteCode = (data: { sessionId: string; inviteCode: string }) => {
+      if (data.sessionId !== sessionId) return;
+      callbacks.current.onInviteCodeChanged(data.inviteCode);
+      setNotification("The host made a new invite code. Old links no longer work.");
+    };
+
+    // only sent to the kicked player's own sockets
+    const handleKicked = (data: { sessionId: string }) => {
+      if (data.sessionId === sessionId) callbacks.current.onKicked();
     };
 
     const handleFinished = (data: { sessionId: string; players: Player[] }) => {
@@ -195,6 +223,8 @@ export default function GameLobby({
     socket.on("game:puzzle-skipped", handlePuzzleSkipped);
     socket.on("game:players", handlePlayers);
     socket.on("game:finished", handleFinished);
+    socket.on("game:invite-code", handleInviteCode);
+    socket.on("game:kicked", handleKicked);
 
     if (socket.connected) {
       joinRoom();
@@ -218,21 +248,53 @@ export default function GameLobby({
       socket.off("game:puzzle-skipped", handlePuzzleSkipped);
       socket.off("game:players", handlePlayers);
       socket.off("game:finished", handleFinished);
+      socket.off("game:invite-code", handleInviteCode);
+      socket.off("game:kicked", handleKicked);
 
       socket.disconnect();
     };
   }, [sessionId]);
 
-  const copySessionId = async () => {
+  // Host actions go through REST like every other change. The server then
+  // sends the socket events (game:invite-code, game:kicked, game:players).
+  const runHostAction = async (action: () => Promise<unknown>) => {
+    setHostBusy(true);
     try {
-      // a link opens the game straight away (page reads ?game=)
+      await action();
+    } catch (err) {
+      setNotification(err instanceof Error ? err.message : "That didn't work");
+    } finally {
+      setHostBusy(false);
+    }
+  };
+
+  const kick = (player: Player) => {
+    const name = player.displayName ?? "this player";
+    if (!window.confirm(`Remove ${name} from the game? They can't come back.`)) {
+      return;
+    }
+    void runHostAction(async () => {
+      await gameApi.kickPlayer(sessionId, player.userId);
+      setNotification(`${name} was removed.`);
+    });
+  };
+
+  const newCode = () =>
+    void runHostAction(async () => {
+      const { inviteCode: code } = await gameApi.newInviteCode(sessionId);
+      callbacks.current.onInviteCodeChanged(code);
+    });
+
+  const copyInviteLink = async () => {
+    try {
+      // the link joins straight away (page reads ?invite=)
       await navigator.clipboard.writeText(
-        `${window.location.origin}/?game=${encodeURIComponent(sessionId)}`,
+        `${window.location.origin}/?invite=${encodeURIComponent(inviteCode)}`,
       );
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
     } catch {
-      // clipboard can be blocked (e.g. not https), the ID is still visible
+      // clipboard can be blocked (e.g. not https), the code is still visible
     }
   };
 
@@ -257,15 +319,25 @@ export default function GameLobby({
           Invite code (or copy the link and send it)
         </p>
         <div className="mt-1 flex items-center gap-2">
-          <code className="min-w-0 flex-1 truncate text-sm text-white">
-            {sessionId}
+          <code className="min-w-0 flex-1 truncate font-mono text-lg tracking-widest text-white">
+            {inviteCode}
           </code>
           <button
-            onClick={() => void copySessionId()}
+            onClick={() => void copyInviteLink()}
             className="shrink-0 rounded-md bg-slate-700 px-2 py-1 text-xs text-slate-200 hover:bg-slate-600"
           >
             {copied ? "Copied!" : "Copy link"}
           </button>
+          {isHost && (
+            <button
+              onClick={newCode}
+              disabled={hostBusy}
+              title="Old links stop working, players already here stay"
+              className="shrink-0 rounded-md bg-slate-700 px-2 py-1 text-xs text-slate-200 hover:bg-slate-600 disabled:opacity-50"
+            >
+              New code
+            </button>
+          )}
         </div>
       </div>
 
@@ -276,7 +348,7 @@ export default function GameLobby({
 
         <ul className="space-y-2">
           {players.map((player, index) => (
-            <li key={player.userId}>
+            <li key={player.userId} className="relative">
               <button
                 type="button"
                 onClick={() =>
@@ -308,10 +380,27 @@ export default function GameLobby({
                     <span className="ml-1 text-xs text-slate-500">guest</span>
                   )}
                 </span>
-                <span className="text-sm font-bold text-yellow-400">
+                <span
+                  className={`text-sm font-bold text-yellow-400 ${
+                    isHost && player.userId !== currentUserId ? "mr-14" : ""
+                  }`}
+                >
                   {player.score}
                 </span>
               </button>
+
+              {/* a sibling of the row button, a button can't hold a button */}
+              {isHost && player.userId !== currentUserId && (
+                <button
+                  type="button"
+                  onClick={() => kick(player)}
+                  disabled={hostBusy}
+                  aria-label={`Kick ${player.displayName ?? "player"}`}
+                  className="absolute right-2 top-1.5 rounded-md border border-red-800 px-2 py-0.5 text-xs text-red-300 hover:bg-red-950 disabled:opacity-50"
+                >
+                  Kick
+                </button>
+              )}
 
               {selectedPlayer === player.userId && (
                 <PlayerStatsCard userId={player.userId} compact />

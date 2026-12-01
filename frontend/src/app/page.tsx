@@ -1,4 +1,4 @@
-// Partly AI-assisted (Claude, Anthropic): auth screens, lobby, leaderboard, race mode, reconnect and error states, reviewed by me.
+// Partly AI-assisted (Claude, Anthropic): auth screens, lobby, leaderboard, race mode, reconnect and error states, invite codes and kick, reviewed by me.
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -39,7 +39,7 @@ export default function Home() {
   const [loading, setLoading] = useState<LoadingAction>(null);
   const [error, setError] = useState("");
 
-  const [joinSessionId, setJoinSessionId] = useState("");
+  const [joinCode, setJoinCode] = useState("");
   // false while the socket is down mid game (shows the reconnecting banner)
   const [socketConnected, setSocketConnected] = useState(true);
   const [difficulty, setDifficulty] = useState<Difficulty>("MEDIUM");
@@ -56,7 +56,7 @@ export default function Home() {
     setFeedback(null);
     setAnswer("");
     setError("");
-    setJoinSessionId("");
+    setJoinCode("");
   };
 
   const signOut = async () => {
@@ -146,19 +146,26 @@ export default function Home() {
     );
   }, []);
 
-  // If the page was opened with ?game=<id> (refresh, or an invite link)
-  // join that game straight away.
+  // ?invite=<code> is an invite link from a friend: join with the code.
+  // ?game=<id> is our own game after a refresh: we're already a player,
+  // so just load it (the server says 403 if we were kicked meanwhile).
   const rejoinFromUrl = () => {
-    const gameId = new URLSearchParams(window.location.search).get("game");
-    if (gameId) void joinExistingGame(gameId);
+    const params = new URLSearchParams(window.location.search);
+    const invite = params.get("invite");
+    const gameId = params.get("game");
+
+    if (invite) void joinExistingGame({ inviteCode: invite });
+    else if (gameId) void joinExistingGame({ sessionId: gameId });
   };
 
-  // id is passed when we rejoin from the URL, otherwise use the input box
-  const joinExistingGame = async (id?: string) => {
-    const sessionId = (id ?? joinSessionId).trim();
-
-    if (!sessionId) {
-      setError("Please enter a game session ID.");
+  // without an argument it uses the invite code typed in the box
+  const joinExistingGame = async (
+    target: { inviteCode: string } | { sessionId: string } = {
+      inviteCode: joinCode,
+    },
+  ) => {
+    if ("inviteCode" in target && !target.inviteCode.trim()) {
+      setError("Please enter an invite code.");
       return;
     }
 
@@ -169,8 +176,10 @@ export default function Home() {
     setSession(null);
 
     try {
-      // join first, the server only lets players read a session
-      const details = await gameApi.joinSession(sessionId);
+      const details =
+        "inviteCode" in target
+          ? await gameApi.joinByInvite(target.inviteCode.trim())
+          : await gameApi.getSession(target.sessionId);
 
       if (details.status !== "ACTIVE") {
         throw new Error("This game session is not active.");
@@ -369,6 +378,8 @@ export default function Home() {
 
     if (session) url.searchParams.set("game", session.id);
     else url.searchParams.delete("game");
+    // the invite code has done its job once we're in (or left)
+    url.searchParams.delete("invite");
 
     window.history.replaceState(null, "", url);
   }, [session?.id]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -608,22 +619,35 @@ export default function Home() {
                         className="flex flex-col gap-3 sm:flex-row"
                       >
                         <input
-                          value={joinSessionId}
+                          value={joinCode}
                           onChange={(event) =>
-                            setJoinSessionId(event.target.value)
+                            setJoinCode(event.target.value.toUpperCase())
                           }
-                          placeholder="Enter game session ID"
+                          placeholder="Enter invite code"
+                          maxLength={8}
+                          autoCapitalize="characters"
+                          spellCheck={false}
                           className="min-w-0 flex-1 rounded-xl border border-slate-700 bg-slate-950 px-4 py-3 text-white outline-none focus:border-yellow-400"
                         />
 
                         <button
                           type="submit"
-                          disabled={!joinSessionId.trim()}
+                          disabled={!joinCode.trim()}
                           className="rounded-xl border border-yellow-400 px-6 py-3 font-bold text-yellow-400 transition hover:bg-yellow-400 hover:text-slate-950 disabled:opacity-50"
                         >
                           Join Game
                         </button>
                       </form>
+
+                      {/* wrong invite code, kicked, game over... */}
+                      {error && (
+                        <p
+                          role="alert"
+                          className="mt-4 rounded-xl border border-red-800 bg-red-950/40 p-3 text-sm text-red-300"
+                        >
+                          {error}
+                        </p>
+                      )}
                     </div>
                   )}
 
@@ -843,6 +867,17 @@ export default function Home() {
             <aside className="lg:sticky lg:top-6">
               <GameLobby
                 sessionId={session.id}
+                inviteCode={session.inviteCode}
+                isHost={session.userId === user.id}
+                onInviteCodeChanged={(inviteCode) =>
+                  setSession((current) =>
+                    current ? { ...current, inviteCode } : current,
+                  )
+                }
+                onKicked={() => {
+                  leaveGame();
+                  setError("The host removed you from that game.");
+                }}
                 currentUserId={user.id}
                 players={players}
                 onPlayersUpdated={setPlayers}

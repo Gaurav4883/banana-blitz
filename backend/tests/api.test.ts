@@ -167,16 +167,19 @@ describe("session ownership (IDOR)", () => {
       .set("Cookie", other.cookie);
     expect(peek.status).toBe(403);
 
+    // the session id alone doesn't let you join, the invite code does
     const join = await api
-      .post(`/api/v1/game/sessions/${sessionId}/join`)
-      .set("Cookie", other.cookie);
+      .post("/api/v1/game/join")
+      .set("Cookie", other.cookie)
+      .send({ inviteCode: created.body.data.inviteCode });
     expect(join.status).toBe(200);
     expect(join.body.data.players).toHaveLength(2);
 
     // joining twice doesn't make a duplicate player (unique index)
     await api
-      .post(`/api/v1/game/sessions/${sessionId}/join`)
-      .set("Cookie", other.cookie);
+      .post("/api/v1/game/join")
+      .set("Cookie", other.cookie)
+      .send({ inviteCode: created.body.data.inviteCode.toLowerCase() });
     expect(
       await prisma.sessionPlayer.count({ where: { gameSessionId: sessionId } }),
     ).toBe(2);

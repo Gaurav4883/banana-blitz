@@ -33,6 +33,9 @@ export const DIFFICULTIES: {
 
 export interface GameSession {
   id: string;
+  // the host (player who created the game)
+  userId: string | null;
+  inviteCode: string;
   status: "ACTIVE" | "COMPLETED" | "ABANDONED";
   difficulty: Difficulty;
   puzzlesPerGame: number;
@@ -157,10 +160,26 @@ export const gameApi = {
     );
   },
 
-  // become a player of an existing session (safe to call more than once)
-  joinSession(sessionId: string): Promise<SessionDetails> {
-    return request<SessionDetails>(
-      `/game/sessions/${encodeURIComponent(sessionId)}/join`,
+  // become a player of a game with its invite code (safe to call twice)
+  joinByInvite(inviteCode: string): Promise<SessionDetails> {
+    return request<SessionDetails>("/game/join", {
+      method: "POST",
+      body: JSON.stringify({ inviteCode }),
+    });
+  },
+
+  // host only
+  kickPlayer(sessionId: string, userId: string): Promise<null> {
+    return request<null>(
+      `/game/sessions/${encodeURIComponent(sessionId)}/players/${encodeURIComponent(userId)}`,
+      { method: "DELETE" },
+    );
+  },
+
+  // host only: old invite links stop working
+  newInviteCode(sessionId: string): Promise<{ inviteCode: string }> {
+    return request<{ inviteCode: string }>(
+      `/game/sessions/${encodeURIComponent(sessionId)}/invite-code`,
       { method: "POST" },
     );
   },
