@@ -1,8 +1,7 @@
-// Partly AI-assisted (Claude, Anthropic): socket handshake auth, membership check, player list, leaderboard and race events, kick, reviewed by me.
+// Partly AI-assisted (Claude, Anthropic): socket handshake auth, membership check, player list, leaderboard and race events, kick, event bus listeners, reviewed by me.
 import { Server as HttpServer } from "http";
 import { Server, Socket } from "socket.io";
-import { GameSessionStatus } from "@prisma/client";
-import { prisma } from "../config/prisma";
+import { gameEvents } from "../events/game-events";
 import { readSessionCookie } from "../modules/auth/auth.middleware";
 import { authService } from "../modules/auth/auth.service";
 import { gameService } from "../modules/game/game.service";
@@ -41,46 +40,27 @@ async function handleJoinGame(socket: Socket, payload: JoinGamePayload) {
     return;
   }
 
+  // Same rules as the REST API, checked by the game service (the socket
+  // layer has no database access): only players of a running game get its
+  // live events.
+  const refused: Record<string, string> = {
+    GAME_SESSION_NOT_FOUND: "Game session not found",
+    GAME_SESSION_NOT_ACTIVE: "This game session is not active",
+    NOT_A_PLAYER: "Join this game before connecting to it",
+  };
+
   try {
-    const session = await prisma.gameSession.findUnique({
-      where: { id: payload.sessionId },
-      select: {
-        id: true,
-        status: true,
-      },
-    });
-
-    if (!session) {
-      socket.emit("game:error", {
-        message: "Game session not found",
-      });
+    try {
+      await gameService.assertCanWatch(payload.sessionId, socket.data.user.id);
+    } catch (error) {
+      const message =
+        error instanceof Error ? refused[error.message] : undefined;
+      if (!message) throw error;
+      socket.emit("game:error", { message });
       return;
     }
 
-    if (session.status !== GameSessionStatus.ACTIVE) {
-      socket.emit("game:error", {
-        message: "This game session is not active",
-      });
-      return;
-    }
-
-    // only players of the session get its live events (join via REST first)
-    const isPlayer = await prisma.sessionPlayer.findUnique({
-      where: {
-        gameSessionId_userId: {
-          gameSessionId: session.id,
-          userId: socket.data.user.id,
-        },
-      },
-      select: { id: true },
-    });
-
-    if (!isPlayer) {
-      socket.emit("game:error", {
-        message: "Join this game before connecting to it",
-      });
-      return;
-    }
+    const session = { id: payload.sessionId };
 
     const roomName = getRoomName(session.id);
 
@@ -209,7 +189,56 @@ export function initializeSocket(
     });
   });
 
+  subscribeToGameEvents();
+
   return io;
+}
+
+/**
+ * Turns game events from the event bus into Socket.IO messages. This is the
+ * only place that knows which room gets which socket event.
+ */
+function subscribeToGameEvents() {
+  gameEvents.subscribe("puzzle.created", ({ sessionId, puzzle }) =>
+    emitToGameSession(sessionId, "game:puzzle-updated", puzzle),
+  );
+
+  gameEvents.subscribe(
+    "answer.submitted",
+    async ({ sessionId, update, correct }) => {
+      emitToGameSession(sessionId, "game:answer-updated", update);
+      if (correct) {
+        emitLeaderboardChanged();
+        await emitPlayers(sessionId);
+      }
+    },
+  );
+
+  gameEvents.subscribe(
+    "puzzle.skipped",
+    ({ sessionId, puzzleId, displayName }) =>
+      emitToGameSession(sessionId, "game:puzzle-skipped", {
+        puzzleId,
+        displayName,
+      }),
+  );
+
+  gameEvents.subscribe("game.finished", ({ sessionId }) =>
+    emitGameFinished(sessionId),
+  );
+
+  gameEvents.subscribe("player.joined", ({ sessionId }) =>
+    emitPlayers(sessionId),
+  );
+
+  gameEvents.subscribe("player.kicked", async ({ sessionId, userId }) => {
+    await removeUserFromRoom(sessionId, userId);
+    await emitPlayers(sessionId);
+  });
+
+  gameEvents.subscribe("invite.rotated", ({ sessionId, inviteCode }) =>
+    emitToGameSession(sessionId, "game:invite-code", { sessionId, inviteCode }),
+  );
 }
 
 export function getSocketServer(): Server {
