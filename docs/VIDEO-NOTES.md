@@ -75,8 +75,9 @@ Rough plan for 10 minutes: demo about 1.5 min, then about 2 min per theme. Open 
 - **Banana API** (someone else's service, `marcconrad.com/uob/banana`): my backend calls it over **HTTPS** with `fetch` and gets **JSON** back with a puzzle image URL and the solution (`banana.service.ts`).
   - It labels its JSON as `text/html`, so I read the body as text and parse it myself instead of trusting the header.
   - I check the shape (`question` is a string, `solution` a finite number) and that the image URL is HTTPS before using it.
-  - 15 second timeout with `AbortController`, so a slow API can't hang a request.
-  - The browser loads the puzzle **image** straight from the Banana server with an `<img>` tag; the **solution** stays on my server.
+  - 5 second timeout with `AbortController`, so a slow API can't hang a request.
+  - The browser loads the puzzle **image** straight from the image server (`www.sanfoh.com`, not the API's host) with an `<img>` tag; the **solution** stays on my server.
+  - **Puzzle bank fallback** (`puzzle-bank.service.ts`): every puzzle the API sends is also saved in a `CachedPuzzle` table. If the API fails, the game serves a saved puzzle this game hasn't had yet, labelled "Offline puzzle". A **circuit breaker** skips the API for 30 seconds after a failure, so players don't wait for a timeout on every puzzle. `pnpm --filter backend puzzles:fill` fills the bank in advance.
 - **Browser and my backend**: a REST API with JSON. Every response has the same `{ success, message, data }` shape, and errors use proper HTTP status codes (400, 401, 403, 404, 409, 429). The frontend (port 3000) and backend (port 5000) are different origins, so **CORS** allows the frontend origin with credentials, so the cookie can be sent.
 - **Real-time**: Socket.IO (WebSocket with an HTTP long-polling fallback) between the browser and Node.
 - **Email**: SMTP through Nodemailer, to Gmail or any SMTP server, or an Ethereal test inbox in development.
@@ -88,15 +89,21 @@ Rough plan for 10 minutes: demo about 1.5 min, then about 2 min per theme. Open 
 - I treat the API's response as **untrusted input**, because it's outside my control: its content type was already wrong, so its data could be too.
 - JSON over HTTP is what every language can speak, so the frontend, the tests (supertest) and `curl` can all use the same API.
 - A consistent response shape means the frontend has one `request()` function that handles every success and error the same way.
+- A third-party service **will** go down at some point, and I can't fix it. Saving what it sends lets the game keep working on its own data. PostgreSQL was already there, keeps the bank across restarts, and one SQL query picks "the least used puzzle this game hasn't had".
 
 ### Alternatives I rejected
 - **Calling the Banana API from the browser**: less code, but the solution would reach the browser (anyone could read it in DevTools) and it would depend on the provider's CORS settings.
 - **GraphQL**: clients ask for exactly the fields they want. Useful with many different clients; for one frontend REST is simpler and easier to secure route by route.
 - **SOAP / XML web services**: formal contracts (WSDL), but heavy, and the Banana API only offers JSON anyway.
 - **gRPC**: fast binary calls between services, but browsers can't call it directly without a proxy.
+- **Redis as the puzzle cache**: very fast, but one more service to run (locally and in CI), and by default it lives in memory, so the cache can be empty after a restart, which is exactly when the API might be down. The bank is read once per puzzle, so PostgreSQL is fast enough.
+- **Retrying the API a few times** instead of a fallback: helps with a blip, but makes players wait longer when the API is really down.
 
 ### Limitations
-- If the Banana API is down, no new puzzles can be made. There is no retry or cache; the error is shown and the player can try again.
+- The puzzle bank only holds puzzles the API sent before. A long outage with a small bank runs out; then players see "no saved puzzles left" (503).
+- The bank stores the image **link**, not the image. If the image server (`sanfoh.com`) is down too, banked puzzles can't show. Storing the image bytes would fix that, at the cost of a lot of database space.
+- Banked puzzles repeat across games, so a regular player could remember answers. The least used puzzles are served first to spread them out.
+- The circuit breaker state is in memory, per server process.
 - The API's format is not versioned. If it changes, my validation turns that into a clean error, not a crash, but the game stops getting puzzles.
 - The puzzle image comes from a third-party server, so its availability and privacy (it sees the player's IP) are outside my control.
 - My own API has no machine-readable contract (OpenAPI); `docs/ARCHITECTURE.md` and the tests are the documentation.
@@ -427,3 +434,26 @@ After Phase 3, multiplayer had no real point. Everyone saw the same puzzle, the 
 - A kicked **guest** can come back as a *new* guest if they still have the current code. Fix: the host presses "New code".
 - If the host leaves, nobody else can kick or make codes (no host hand-over).
 - No retry if two games ever got the same code (1 in 10^12); the unique index turns it into an error instead of a shared code.
+
+## Phase 8: Puzzle bank (Banana API down)
+
+### The problem
+Every new puzzle called the Banana API. When it was slow or down, players waited 15 seconds and then got "An unexpected error occurred". The game depended completely on a server I don't control.
+
+### What I built
+- `CachedPuzzle` table: one row per puzzle image (`questionUrl` unique) with its solution, how often it was served and when. The migration fills it with every puzzle already in the database.
+- `PuzzleBankService.getPuzzle(usedUrls)` decides where a puzzle comes from:
+  1. API works: use it, and save a copy in the bank (upsert, so the same image twice is still one row).
+  2. API fails: open the **circuit breaker** for 30 seconds and take a puzzle from the bank.
+  3. While the breaker is open, skip the API and go straight to the bank.
+  4. The bank picks the **least served** puzzle that this game hasn't had (random among equals). Nothing left: `503 PUZZLE_SOURCE_UNAVAILABLE` with a clear message.
+- API timeout cut from 15 to 5 seconds.
+- `Puzzle.fromCache` records where each puzzle came from; the UI shows an "Offline puzzle (Banana API is down)" label.
+- `pnpm --filter backend puzzles:fill [count]` asks the API for puzzles in advance (200 ms apart, to be polite to the server).
+
+### Tested
+- Automated: `tests/puzzle-bank.test.ts` (6 tests, API faked with `vi.spyOn`, real database). See `TESTING.md` 3.7.
+- Browser: started the backend with `BANANA_API_URL` pointing at a dead address, created a game, got a puzzle straight away with the "Offline puzzle" label, and the image loaded.
+
+### Alternatives and limits
+See theme 3 (Interoperability) in Part 1: Redis, retries, and storing image bytes.

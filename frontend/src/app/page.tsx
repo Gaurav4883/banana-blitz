@@ -1,4 +1,4 @@
-// Partly AI-assisted (Claude, Anthropic): auth screens, lobby, leaderboard, race mode, reconnect and error states, invite codes and kick, reviewed by me.
+// Partly AI-assisted (Claude, Anthropic): auth screens, lobby, leaderboard, race mode, reconnect and error states, invite codes and kick, offline puzzle label, reviewed by me.
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -694,6 +694,14 @@ export default function Home() {
                           <p className="mt-1 text-sm text-slate-400">
                             Enter the number you think is correct.
                           </p>
+                          {puzzle.fromCache && (
+                            <p
+                              title="The Banana API is down, so this puzzle comes from the ones we saved earlier"
+                              className="mt-2 inline-block rounded-full bg-slate-800 px-3 py-1 text-xs text-slate-300"
+                            >
+                              Offline puzzle (Banana API is down)
+                            </p>
+                          )}
                         </div>
 
                         <div className="flex flex-wrap gap-2">

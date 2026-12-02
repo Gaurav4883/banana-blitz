@@ -53,6 +53,8 @@ export interface Puzzle {
   attemptsUsed: number;
   expiresAt: string;
   createdAt: string;
+  // came from the puzzle bank because the Banana API was down
+  fromCache?: boolean;
   // my own guesses on this puzzle (race mode: everyone has their own)
   myAttemptsUsed?: number;
 }
