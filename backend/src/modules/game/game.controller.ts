@@ -85,6 +85,11 @@ function sendError(res: Response, error: unknown) {
       status: 404,
       message: "That player is not in this game",
     },
+    PUZZLE_SOURCE_UNAVAILABLE: {
+      status: 503,
+      message:
+        "The puzzle service is down and there are no saved puzzles left for this game. Try again in a minute.",
+    },
     GAME_CONFLICT: {
       status: 409,
       message: "The game was updated by another player. Please try again.",

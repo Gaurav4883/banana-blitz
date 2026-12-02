@@ -127,6 +127,9 @@ model Puzzle {
   maxAttempts  Int @default(10)
   attemptsUsed Int @default(0)
 
+  // true when the Banana API was down and this came from the puzzle bank
+  fromCache Boolean @default(false)
+
   expiresAt DateTime
   solvedAt  DateTime?
 
@@ -164,6 +167,25 @@ model PuzzleAttempt {
   @@index([puzzleId, createdAt])
   // each player has their own guesses, we count them per puzzle per user
   @@index([puzzleId, userId])
+}
+
+// ==========================================
+// PUZZLE BANK
+// ==========================================
+
+// Every puzzle the Banana API has sent us, one row per image. When the API
+// is down the game serves puzzles from here instead. Kept apart from Puzzle
+// because deleting a game deletes its puzzles.
+model CachedPuzzle {
+  id           String    @id @default(cuid())
+  questionUrl  String    @unique
+  solution     Float
+  timesServed  Int       @default(0)
+  fetchedAt    DateTime  @default(now())
+  lastServedAt DateTime?
+
+  // the fallback picks the least used puzzle first
+  @@index([timesServed])
 }
 
 model AuthSession {

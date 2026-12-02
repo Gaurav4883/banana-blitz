@@ -13,7 +13,9 @@ function getBananaApiUrl(): string {
 export class BananaApiService {
   async fetchPuzzle(): Promise<BananaPuzzleData> {
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 15_000);
+    // AI-assisted (Claude, Anthropic): short timeout, if the API hangs the
+    // puzzle bank takes over after 5 s
+    const timeout = setTimeout(() => controller.abort(), 5_000);
 
     try {
       const response = await fetch(getBananaApiUrl(), {
