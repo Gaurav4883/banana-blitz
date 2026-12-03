@@ -34,7 +34,7 @@ Open http://localhost:3000. With no `SMTP_HOST` set, verification emails go to a
 ## Tests
 
 ```bash
-pnpm --filter backend test     # 50 tests: Banana API, auth helpers, race scoring, API security, password reset, host controls, puzzle bank (needs the DB running)
+pnpm --filter backend test     # 52 tests: Banana API, auth helpers, race scoring, API security, password reset, host controls, puzzle bank, event bus (needs the DB running)
 pnpm --filter frontend lint
 ```
 
@@ -42,7 +42,7 @@ GitHub Actions (`.github/workflows/ci.yml`) runs the same checks on every pull r
 
 ## Documentation
 
-- [Architecture](docs/ARCHITECTURE.md): components, data model, flows, events, security
+- [Architecture](docs/ARCHITECTURE.md): architecture style and alternatives, components, data model, flows, events, security
 - [Technical decisions](docs/TECHNICAL-DECISIONS.md): choices and alternatives
 - [Testing](docs/TESTING.md): manual and automated test record
 - [Video notes](docs/VIDEO-NOTES.md): the four themes (version control, events, interoperability, virtual identity), then the per-phase build log
@@ -63,6 +63,7 @@ Each feature was built on its own branch, merged through a reviewed pull request
 | v1.1.0 | Password reset |
 | v1.2.0 | Host controls: kick a player, new invite code |
 | v1.3.0 | Puzzle bank fallback when the Banana API is down |
+| v1.4.0 | Architecture: event bus between the game and socket layers, service-layer checks |
 
 ## AI assistance
 

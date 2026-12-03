@@ -21,6 +21,7 @@ Rough plan for 10 minutes: demo about 1.5 min, then about 2 min per theme. Open 
 - **The database schema is versioned too.** Every schema change is a Prisma migration in `backend/prisma/migrations/`, committed with the feature that needs it, so checking out any tag gives code and database structure that match.
 - **Dependencies are pinned** by `pnpm-lock.yaml`; CI installs with `--frozen-lockfile`, so it builds exactly what I built.
 - **Code organised into components** that version cleanly: `routes -> controller -> service` per module (`auth`, `game`, `players`, `banana`), Socket.IO in `socket/`, the React UI in `components/`. A feature mostly touches its own module, so PRs stay small and conflicts are rare.
+- **Architecture: a modular monolith made of domain services** (`docs/ARCHITECTURE.md` section 2). Only services touch the database, the game module talks to the socket layer only through an event bus, and each outside system (Banana API, email) sits behind one service. That is the shape of a service-based architecture, deployed as one unit.
 - **AI help is traceable**: files have an `AI-assisted (Claude, Anthropic)` header, commits have a `Co-Authored-By: Claude` line.
 
 ### Why
@@ -28,11 +29,13 @@ Rough plan for 10 minutes: demo about 1.5 min, then about 2 min per theme. Open 
 - A PR is the place a change gets checked (CI + checklist) before it lands. CI catches what I forget, like a test I didn't re-run.
 - Tags mark versions I can go back to and compare (`git diff v1.0.0 v1.2.0`).
 - A monorepo means one PR can change the API and the UI that calls it together. They can't get out of step.
+- Clear module boundaries are what make version control work for a team: two people working on `auth` and `game` touch different files. The architecture refactor (`refactor/event-bus`) is itself a PR whose tests prove behaviour didn't change.
 
 ### Alternatives I rejected
 - **GitFlow** (`develop`, `release/*`, `hotfix/*` branches): built for teams shipping scheduled releases. Too much ceremony for one developer; feature branches off `main` are enough.
 - **Committing straight to `main` without PRs**: fastest, but no CI gate and no record of why a change was made.
 - **Two repositories** (frontend and backend apart): each could be versioned on its own, but every API change would need two coordinated releases.
+- **Microservices / separately deployed services** (one repo and pipeline per service): independent releases and scaling, but scoring needs one transaction across game, players and puzzles, which would become a distributed transaction. Not worth it for one developer and a few players per game. The modules are the seams to split along later (`ARCHITECTURE.md`, "How it would split").
 - **Squash merging**: a cleaner `main` history, but it loses the small commits inside a feature. I kept merge commits so each PR shows as a unit in the graph.
 
 ### Limitations
@@ -48,11 +51,14 @@ Rough plan for 10 minutes: demo about 1.5 min, then about 2 min per theme. Open 
 - **Socket.IO events** push changes to every player in a game room. Server to room: `game:players`, `game:puzzle-updated`, `game:answer-updated`, `game:puzzle-skipped`, `game:finished`, `game:invite-code`, `game:player-joined/left`, `game:player-count`. To one player: `game:kicked`. To everyone: `leaderboard:changed`. Client to server: `game:join`, `game:leave`.
 - **Connection events**: `connect`, `disconnect` and `connect_error` drive the "Reconnecting..." banner, and every reconnect re-joins the room and reloads the game from REST (`game-lobby.tsx`).
 - **Server side**: Node's event loop handles each HTTP request and socket message as an event. The `io.use()` middleware runs on each socket's handshake to check the session cookie. `disconnecting` updates who is online.
-- **Pattern: REST changes the state, Socket.IO announces it.** For example, `submitAnswer` in `game.controller.ts` saves the answer in a transaction, then emits `game:answer-updated`, `game:players` and `leaderboard:changed`.
+- **Pattern: REST changes the state, Socket.IO announces it.** For example, `submitAnswer` in `game.controller.ts` saves the answer in a transaction, then publishes `answer.submitted`.
+- **An in-process event bus** (`events/game-events.ts`, Node's `EventEmitter`, publish / subscribe). The game controller publishes **domain events** in the past tense (`answer.submitted`, `player.kicked`, `invite.rotated`, `game.finished`...). `socket/socket.ts` subscribes and turns each one into Socket.IO events (`game:answer-updated`, `game:players`, `leaderboard:changed`...). The table is in `ARCHITECTURE.md` section 6.
 
 ### Why
 - The game is a race: players must see a correct answer the moment it happens. Pushing an event is instant; waiting for the next poll is not.
 - Keeping every change on REST gives **one write path**: validated, authorised and covered by the supertest tests. The socket side only reports what already happened.
+- The event bus **decouples** "what happened" from "who needs to know". Before it, the controller imported the socket module and the socket module imported the game service: a two-way dependency. Now the game module depends only on the bus, and a new listener (an audit log, push notifications) needs no change to game code.
+- A failing listener only logs. Telling browsers is best effort and must never fail the request that already saved the change (tested in `tests/game-events.test.ts`).
 - Events are "fire and forget". The database is the source of truth, so a missed event is fixed by reloading from REST. That is what makes reconnect safe.
 - Rooms (`game:<sessionId>`) mean an event only reaches the players of that game. Joining a room is checked against `SessionPlayer`, so non-players can't listen in.
 - `leaderboard:changed` is only a "please refetch" ping. Clients ask REST for the numbers, so there is one source of truth and the messages stay small.
@@ -62,9 +68,12 @@ Rough plan for 10 minutes: demo about 1.5 min, then about 2 min per theme. Open 
 - **Server-Sent Events**: one-way, server to browser. That would actually fit, because browsers send their changes over REST anyway. I picked Socket.IO for its rooms, automatic reconnect, and fallback to HTTP long-polling if WebSockets are blocked.
 - **Raw WebSocket**: no rooms, reconnect or fallback; I would have to build them.
 - **Sending game actions over the socket** (answers as socket messages): a little lower latency, but a second path to validate and secure, and harder to test.
+- **Calling the socket functions straight from the controller** (how it was before the refactor): less code, but every controller knew about Socket.IO, and the two modules depended on each other.
+- **A message broker** (Redis pub/sub, RabbitMQ) instead of the in-process bus: events would survive between processes and servers, but it's another service to run. The bus has the same publish / subscribe shape, so swapping it later only changes `game-events.ts`.
 
 ### Limitations
 - Rooms live in one server's memory. Running two backend servers would need the Socket.IO Redis adapter.
+- The event bus is in-process: events aren't stored, and a second server wouldn't see them. Listeners run after the response is decided, so if the server crashes in between, the browsers miss the event (they still get the right state on reload).
 - The socket checks the cookie only at the handshake: after logout an open socket stays open until it disconnects.
 - No event replay: events sent while you were offline are lost, and the page reloads from REST instead (Socket.IO's connection state recovery could replay them).
 - The countdown timer is a display only. The server checks time on every action, so it can't be cheated, but the two can disagree by a second.
@@ -457,3 +466,21 @@ Every new puzzle called the Banana API. When it was slow or down, players waited
 
 ### Alternatives and limits
 See theme 3 (Interoperability) in Part 1: Redis, retries, and storing image bytes.
+
+## Phase 9: Architecture review and event bus
+
+### What I checked
+- **Style:** a distributed client-server system in three tiers; the backend is a modular monolith of domain services (`auth`, `game`, `players`, `banana`, `socket`). Written up in `ARCHITECTURE.md` section 2, with the alternatives (microservices, separately deployed services, serverless) and how it would split.
+- **Gaps found:**
+  1. `socket.ts` queried Prisma directly to check room joins, skipping the service layer. Now it calls `gameService.assertCanWatch()`, so only services touch the database and the socket check uses the same rules (and error codes) as REST.
+  2. Two-way dependency: `game.controller.ts` imported the socket module, and the socket module imported the game service. Fixed with the event bus.
+
+### The event bus
+- `events/game-events.ts`: a typed wrapper around Node's `EventEmitter`. `publish(name, payload)` and `subscribe(name, listener)`; the payload types are checked by TypeScript for every event name.
+- Controllers publish; `subscribeToGameEvents()` in `socket.ts` is the one place that maps domain events to Socket.IO messages.
+- Listener errors (thrown or rejected promises) are caught and logged.
+
+### Tested
+- `tests/game-events.test.ts`: every subscriber gets the payload; a throwing or rejecting listener doesn't break the publisher or the other listeners.
+- The full suite (52 tests) still passes, so the refactor didn't change behaviour.
+- Browser: the host's screen in the browser, a second player through the API. The second player joining, answering correctly (score and position updated), being kicked, and the host's new code all showed up live, so every event still reaches the room through the bus.

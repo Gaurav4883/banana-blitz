@@ -214,6 +214,24 @@ export class GameService {
     return this.getSession(sessionId, userId);
   }
 
+  /**
+   * For the socket room: the game exists, is still running and the user is
+   * one of its players. Same errors as the REST routes.
+   */
+  async assertCanWatch(sessionId: string, userId: string) {
+    const session = await prisma.gameSession.findUnique({
+      where: { id: sessionId },
+      select: { status: true },
+    });
+
+    if (!session) throw new Error("GAME_SESSION_NOT_FOUND");
+    if (session.status !== GameSessionStatus.ACTIVE) {
+      throw new Error("GAME_SESSION_NOT_ACTIVE");
+    }
+
+    await this.assertPlayer(sessionId, userId);
+  }
+
   /** Throws NOT_HOST unless userId created this (active) game. */
   private async assertHost(
     sessionId: string,

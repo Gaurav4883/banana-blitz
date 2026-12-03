@@ -1,13 +1,10 @@
-// Partly AI-assisted (Claude, Anthropic): auth checks, membership checks, leaderboard and race mode events, host controls, reviewed by me.
+// Partly AI-assisted (Claude, Anthropic): auth checks, membership checks, leaderboard and race mode events, host controls, event bus, reviewed by me.
 import { Request, Response } from "express";
 import { gameService } from "./game.service";
-import {
-  emitGameFinished,
-  emitLeaderboardChanged,
-  emitPlayers,
-  emitToGameSession,
-  removeUserFromRoom,
-} from "../../socket/socket";
+import { gameEvents } from "../../events/game-events";
+
+// The controller only publishes what happened. socket/socket.ts subscribes
+// and sends the Socket.IO events, so this file doesn't know about sockets.
 
 // If an action ended the game (e.g. the last puzzle expired) the error is
 // GAME_FINISHED, tell the room so everyone gets the results screen.
@@ -17,7 +14,7 @@ function announceIfFinished(sessionId: string | undefined, error: unknown) {
     error instanceof Error &&
     error.message === "GAME_FINISHED"
   ) {
-    void emitGameFinished(sessionId);
+    gameEvents.publish("game.finished", { sessionId });
   }
 }
 
@@ -144,7 +141,7 @@ export const gameController = {
       }
 
       const puzzle = await gameService.createPuzzle(sessionId, req.user!.id);
-      emitToGameSession(sessionId, "game:puzzle-updated", puzzle);
+      gameEvents.publish("puzzle.created", { sessionId, puzzle });
 
       // might be an existing puzzle the player already guessed on
       const myAttemptsUsed = await gameService.countMyAttempts(
@@ -203,12 +200,14 @@ export const gameController = {
         },
       };
 
-      emitToGameSession(sessionId, "game:answer-updated", sharedUpdate);
-      if (result.correct) {
-        void emitPlayers(sessionId);
-        emitLeaderboardChanged();
+      gameEvents.publish("answer.submitted", {
+        sessionId,
+        update: sharedUpdate,
+        correct: result.correct,
+      });
+      if (result.gameFinished) {
+        gameEvents.publish("game.finished", { sessionId });
       }
-      if (result.gameFinished) void emitGameFinished(sessionId);
 
       return res.status(200).json({
         success: true,
@@ -237,11 +236,14 @@ export const gameController = {
       sessionId = await gameService.getPuzzleSessionId(puzzleId);
       const result = await gameService.skipPuzzle(puzzleId, req.user!.id);
 
-      emitToGameSession(result.sessionId, "game:puzzle-skipped", {
+      gameEvents.publish("puzzle.skipped", {
+        sessionId: result.sessionId,
         puzzleId,
         displayName: req.user!.displayName,
       });
-      if (result.gameFinished) void emitGameFinished(result.sessionId);
+      if (result.gameFinished) {
+        gameEvents.publish("game.finished", { sessionId: result.sessionId });
+      }
 
       return res.status(200).json({
         success: true,
@@ -284,7 +286,10 @@ export const gameController = {
         req.user!.id,
       );
 
-      void emitPlayers(session.id);
+      gameEvents.publish("player.joined", {
+        sessionId: session.id,
+        userId: req.user!.id,
+      });
 
       return res.status(200).json({
         success: true,
@@ -303,11 +308,9 @@ export const gameController = {
 
       await gameService.kickPlayer(sessionId, req.user!.id, userId);
 
-      // REST changed the data, now the socket side catches up: the kicked
-      // player's sockets leave the room and get told, everyone else gets the
-      // new player list
-      await removeUserFromRoom(sessionId, userId);
-      void emitPlayers(sessionId);
+      // REST changed the data; the socket listener takes the kicked
+      // player's sockets out of the room and sends the new player list
+      gameEvents.publish("player.kicked", { sessionId, userId });
 
       return res.status(200).json({
         success: true,
@@ -327,10 +330,7 @@ export const gameController = {
         req.user!.id,
       );
 
-      emitToGameSession(sessionId, "game:invite-code", {
-        sessionId,
-        inviteCode,
-      });
+      gameEvents.publish("invite.rotated", { sessionId, inviteCode });
 
       return res.status(200).json({
         success: true,
