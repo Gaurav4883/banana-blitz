@@ -1,4 +1,4 @@
-// Partly AI-assisted (Claude, Anthropic): session membership and per-player scoring (race mode section marked below), host controls (kick, invite codes), reviewed by me.
+// Partly AI-assisted (Claude, Anthropic): session membership and per-player scoring (race mode section marked below), host controls (kick, invite codes), puzzle bank fallback, reviewed by me.
 import {
   Difficulty,
   GameSessionStatus,
@@ -7,7 +7,7 @@ import {
 } from "@prisma/client";
 import { randomInt } from "node:crypto";
 import { prisma } from "../../config/prisma";
-import { bananaApiService } from "../banana/banana.service";
+import { puzzleBankService } from "../banana/puzzle-bank.service";
 
 const MAX_TRANSACTION_RETRIES = 3;
 
@@ -76,6 +76,8 @@ const puzzleSelect = {
   attemptsUsed: true,
   expiresAt: true,
   createdAt: true,
+  // the UI labels puzzles that came from the bank while the API was down
+  fromCache: true,
   // Never select the solution for a client-facing response.
 } as const;
 
@@ -401,8 +403,15 @@ export class GameService {
     /*
      * Fetch from the external Banana API outside the database transaction.
      * This avoids keeping a database transaction open during network I/O.
+     * If the API is down the puzzle bank gives one this game hasn't had.
      */
-    const puzzleData = await bananaApiService.fetchPuzzle();
+    const used = await prisma.puzzle.findMany({
+      where: { gameSessionId: sessionId },
+      select: { questionUrl: true },
+    });
+    const puzzleData = await puzzleBankService.getPuzzle(
+      used.map((puzzle) => puzzle.questionUrl),
+    );
 
     /*
      * Check again inside the creation transaction. Another player may
@@ -428,6 +437,7 @@ export class GameService {
           gameSessionId: sessionId,
           questionUrl: puzzleData.question,
           solution: puzzleData.solution,
+          fromCache: puzzleData.fromCache,
           // per player, not shared (race mode)
           maxAttempts: settings.maxAttempts,
           expiresAt: new Date(Date.now() + settings.timeLimitMs),

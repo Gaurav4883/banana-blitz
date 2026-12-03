@@ -8,6 +8,7 @@ Players race to solve puzzles from the [Banana API](https://marcconrad.com/uob/b
 ## Features
 
 - **Identity:** play as a guest, or register with email and password (scrypt). Guests can upgrade without losing their games. Email verification uses a 6-digit code, and "Forgot password?" resets the password with an emailed code (signing out every other session). Sessions are httpOnly cookies backed by the database, and logout really revokes them.
+- **Works when the Banana API is down:** every puzzle is also saved in a puzzle bank; if the API fails, the game serves saved puzzles (labelled "Offline puzzle") and a circuit breaker stops it waiting on the API for 30 seconds.
 - **Host controls:** games are joined with an 8 character invite code; the host can kick a player (they can't come back) or make a new code (old links stop working).
 - **Multiplayer race:** invite links, a live lobby with the player list and online status, per-player guesses, a speed bonus, a results screen and Play again.
 - **Difficulty:** Easy, Medium or Hard (time limit, guesses and points).
@@ -24,7 +25,7 @@ docker compose up -d                       # PostgreSQL on port 5433
 pnpm install
 cp backend/.env.example backend/.env       # then set DATABASE_URL (and optionally SMTP_*)
 cp frontend/.env.example frontend/.env.local
-cd backend && npx prisma migrate deploy && cd ..
+cd backend && npx prisma migrate deploy && pnpm puzzles:fill && cd ..   # puzzles:fill = spare puzzles for when the Banana API is down
 pnpm dev                                   # backend :5000, frontend :3000
 ```
 
@@ -33,7 +34,7 @@ Open http://localhost:3000. With no `SMTP_HOST` set, verification emails go to a
 ## Tests
 
 ```bash
-pnpm --filter backend test     # 44 tests: Banana API, auth helpers, race scoring, API security, password reset, host controls (needs the DB running)
+pnpm --filter backend test     # 50 tests: Banana API, auth helpers, race scoring, API security, password reset, host controls, puzzle bank (needs the DB running)
 pnpm --filter frontend lint
 ```
 
@@ -61,6 +62,7 @@ Each feature was built on its own branch, merged through a reviewed pull request
 | v1.0.0 | Tests, docs and cleanup |
 | v1.1.0 | Password reset |
 | v1.2.0 | Host controls: kick a player, new invite code |
+| v1.3.0 | Puzzle bank fallback when the Banana API is down |
 
 ## AI assistance
 

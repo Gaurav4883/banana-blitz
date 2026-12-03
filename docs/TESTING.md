@@ -111,6 +111,17 @@ The old tests were for an in-memory `BananaService` class that was replaced by t
 | Kicked player | 403 on the game, 403 joining again even with a fresh code | Passed |
 | Kick someone not in the game | 404 | Passed |
 
+### 3.7 Puzzle bank (`tests/puzzle-bank.test.ts`, Banana API faked, real DB)
+
+| Test | Expected | Result |
+|---|---|---|
+| API works | its puzzle is used (`fromCache: false`) and saved in the bank | Passed |
+| Same image from the API twice | still one row in the bank | Passed |
+| API down | a banked puzzle is served (`fromCache: true`) | Passed |
+| API down, game already had a puzzle | that puzzle is never served again in the same game | Passed |
+| Two puzzles while the API is down | the API is called once (circuit breaker), then skipped | Passed |
+| API down and nothing left in the bank | `PUZZLE_SOURCE_UNAVAILABLE` (503) | Passed |
+
 ## 4. Manual and Browser Tests
 
 Recorded per phase in `VIDEO-NOTES.md`:
